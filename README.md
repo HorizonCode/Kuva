@@ -31,7 +31,7 @@ The stack is a single Docker Compose deployment: Caddy, SvelteKit, Elysia, Postg
 - **Live updates:** authenticated WebSockets keep galleries, quotas and admin views in sync.
 - **One origin:** Caddy serves the app, API, public links and WebSockets on one port.
 - **Local-first:** PostgreSQL, DragonflyDB and uploads stay on the host.
-- **Guided install:** checks prerequisites, generates secrets, builds, starts and health-checks the stack, with in-place updates.
+- **Guided install:** checks prerequisites, generates secrets, builds, starts and health-checks the stack, with in-place updates and a safe uninstall.
 
 ## Quick start
 
@@ -43,7 +43,7 @@ cd Kuva
 ./install.sh
 ```
 
-`install.sh` bootstraps a Node.js installer with Inquirer prompts. For a new install it offers to use the checkout you are in, writes a `.env`, builds the images and waits for the API. Press Enter through the prompts to keep the defaults: port `3001` and public URL `http://localhost:3001`.
+`install.sh` bootstraps a Node.js installer with Inquirer prompts. For a new install it offers to use the checkout you are in, writes a `.env`, builds the images and waits for the API. Press Enter through the prompts to keep the defaults: port `3001` and public URL `http://localhost:3001`. Use `--files-dir /path` to store uploads in a host directory instead of the Docker-managed volume; the interactive installer asks for this location as its own step.
 
 The repository is currently private, so the raw bootstrap URL is not anonymously accessible. Once it is public, the one-line install is:
 
@@ -72,6 +72,14 @@ To update an existing installation in place:
 
 The update preserves `.env` and the data volumes, rebuilds and restarts the stack, and verifies health. Add `--yes` for an unattended update.
 
+To remove Kuva's containers and network while keeping `.env` and the data volumes:
+
+```bash
+./install.sh --uninstall
+```
+
+Add `--purge` to delete the data volumes and `.env` as well. Host upload directories (`--files-dir`), the source checkout and the Docker images are never deleted. Both commands ask for confirmation; an unattended uninstall needs `--yes`.
+
 Open `http://localhost:3001` (or your public URL) and create the administrator at `/setup`. The OpenAPI UI is at `/api/docs`.
 
 ### Manual Docker setup
@@ -84,7 +92,7 @@ docker compose up -d --build
 
 Set `POSTGRES_PASSWORD` and `SESSION_SECRET` before starting. Generate a session secret with `openssl rand -base64 48`. Keep `BASE_URL` and `WEB_ORIGIN` on the same origin. You can set the public origin during setup or later in **Admin → Instance → Network**; leave it blank to keep the environment fallback.
 
-> **Scope:** Kuva is built for one Docker Compose deployment with local disk storage. There is no S3 backend or hosted offering. Back up the database and uploads volume before upgrading.
+> **Scope:** Kuva is built for one Docker Compose deployment with local disk storage. There is no S3 backend or hosted offering. Back up the database and upload storage before upgrading.
 
 ## ShareX and XerahS
 

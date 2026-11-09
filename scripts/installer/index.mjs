@@ -49,8 +49,9 @@ const DEFAULT_PORT = 3001;
 const DEFAULT_BRANCH = 'main';
 const DEFAULT_REPO = 'HorizonCode/Kuva';
 const DEFAULT_TIMEOUT = 300;
-const TOTAL_STEPS = 9;
+const TOTAL_STEPS = 10;
 const UPDATE_STEPS = 7;
+const UNINSTALL_STEPS = 3;
 const INSTALLER_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 let prompts = null;
@@ -68,15 +69,16 @@ class InstallError extends Error {
 function usage() {
 	console.log(`Kuva installer
 
-Checks prerequisites, installs or updates Kuva, writes a fresh .env for new
-installations, builds the Docker images, starts the stack and verifies the API
-health endpoint. The prompts use Inquirer and work when install.sh is piped to
-bash.
+Checks prerequisites, installs, updates or uninstalls Kuva, writes a fresh
+.env for new installations, builds the Docker images, starts the stack and
+verifies the API health endpoint. The prompts use Inquirer and work when
+install.sh is piped to bash.
 
 Usage:
   ./install.sh [options]
   node scripts/installer/index.mjs [options]
   ./install.sh --update
+  ./install.sh --uninstall [--purge]
 
 Options:
   --dir PATH       Install directory (default: $HOME/kuva for remote installs)
@@ -86,7 +88,10 @@ Options:
   --url URL        Public HTTP(S) origin, for example https://kuva.example.com
   --timeout SECS   Seconds to wait for a healthy install (default: 300)
   --source-dir DIR Use an existing checkout instead of cloning
+  --files-dir PATH Host directory for uploads (default: Docker volume)
   --update         Update an existing installation in place
+  --uninstall      Remove the Kuva containers and network
+  --purge          With --uninstall, also delete data volumes and .env
   --no-start       Create .env without building or starting containers
   -y, --yes        Unattended: use flags/defaults, never prompt
   --interactive    Force prompts even when stdout is redirected
@@ -101,7 +106,10 @@ Environment:
   KUVA_URL         Same as --url
   KUVA_TIMEOUT     Same as --timeout
   KUVA_SOURCE_DIR  Use an existing checkout instead of cloning
+  KUVA_FILES_DIR   Same as --files-dir
   KUVA_UPDATE      Same as --update (1/true/yes)
+  KUVA_UNINSTALL   Same as --uninstall (1/true/yes)
+  KUVA_PURGE       Same as --purge (1/true/yes)
 
 Remote installs default to https://github.com/HorizonCode/Kuva.git. The
 repository is currently private; clone it with access and run this from the
@@ -131,7 +139,10 @@ function parseCli(argv) {
 		url: envValue('KUVA_URL'),
 		timeout: envValue('KUVA_TIMEOUT'),
 		sourceDir: envValue('KUVA_SOURCE_DIR'),
+		filesDir: envValue('KUVA_FILES_DIR'),
 		update: envFlag('KUVA_UPDATE'),
+		uninstall: envFlag('KUVA_UNINSTALL'),
+		purge: envFlag('KUVA_PURGE'),
 		start: true,
 		yes: false,
 		interactive: false,
@@ -143,6 +154,10 @@ function parseCli(argv) {
 			options.start = false;
 		} else if (argument === '--update') {
 			options.update = true;
+		} else if (argument === '--uninstall') {
+			options.uninstall = true;
+		} else if (argument === '--purge') {
+			options.purge = true;
 		} else if (argument === '-y' || argument === '--yes') {
 			options.yes = true;
 		} else if (argument === '--interactive') {
@@ -161,9 +176,17 @@ function parseCli(argv) {
 			options.timeout = argument.slice('--timeout='.length);
 		} else if (argument.startsWith('--source-dir=')) {
 			options.sourceDir = argument.slice('--source-dir='.length);
-		} else if (argument === '--dir' || argument === '--repo' || argument === '--branch') {
+		} else if (argument.startsWith('--files-dir=')) {
+			options.filesDir = argument.slice('--files-dir='.length);
+		} else if (
+			argument === '--dir' ||
+			argument === '--repo' ||
+			argument === '--branch' ||
+			argument === '--files-dir'
+		) {
 			if (index + 1 >= argv.length) throw new InstallError(`${argument} needs a value.`);
-			options[argument.slice(2)] = argv[++index];
+			const key = argument === '--files-dir' ? 'filesDir' : argument.slice(2);
+			options[key] = argv[++index];
 		} else if (argument === '--port' || argument === '--url' || argument === '--timeout') {
 			if (index + 1 >= argv.length) throw new InstallError(`${argument} needs a value.`);
 			options[argument.slice(2)] = argv[++index];
@@ -175,6 +198,7 @@ function parseCli(argv) {
 		}
 	}
 
+	if (options.filesDir !== null) options.filesDir = options.filesDir.trim() || null;
 	return options;
 }
 
@@ -250,6 +274,15 @@ function expandPath(raw) {
 	if (value === '~') value = homedir();
 	else if (value.startsWith('~/')) value = path.join(homedir(), value.slice(2));
 	return path.resolve(process.cwd(), value);
+}
+
+function resolveFilesDir(raw, installDir) {
+	if (!raw) return null;
+	let value = String(raw).trim();
+	if (!value) return null;
+	if (value === '~') value = homedir();
+	else if (value.startsWith('~/')) value = path.join(homedir(), value.slice(2));
+	return path.isAbsolute(value) ? path.resolve(value) : path.resolve(installDir, value);
 }
 
 function shellQuote(value) {
@@ -395,6 +428,15 @@ async function askBranch(defaultValue) {
 	});
 }
 
+async function askFilesDir() {
+	const value = await askInput({
+		message: 'Upload files directory (blank for the Docker-managed volume)',
+		default: '',
+		validate: (input) => (/[\r\n]/.test(String(input)) ? 'Enter a single directory path.' : true),
+	});
+	return String(value).trim() || null;
+}
+
 async function askPort(defaultValue, start) {
 	for (;;) {
 		const raw = await askInput({
@@ -527,7 +569,7 @@ async function discoverSource(options, interactive) {
 	const currentCheckout = await isCheckout(process.cwd());
 	if (currentCheckout && !options.dir && !options.repo) {
 		let useCurrent = true;
-		if (interactive && !options.update) {
+		if (interactive && !options.update && !options.uninstall) {
 			if (await isConfigured(process.cwd())) {
 				useCurrent = true;
 			} else {
@@ -543,15 +585,16 @@ async function discoverSource(options, interactive) {
 		}
 	}
 
-	if (options.update) {
+	if (options.update || options.uninstall) {
 		installDir = options.dir ? expandPath(options.dir) : path.join(homedir(), 'kuva');
 		if (await isCheckout(installDir)) {
 			success(`Using the existing installation at ${installDir}.`);
 			return { sourceDir: installDir, installDir, repoUrl, branch };
 		}
+		const action = options.uninstall ? 'uninstall' : 'update';
 		throw new InstallError(
 			`No existing Kuva installation was found at ${installDir}.`,
-			'Use --dir/KUVA_DIR to select the installation, or run without --update to install Kuva.',
+			`Use --dir/KUVA_DIR to select the installation, or run without --${action} to install Kuva.`,
 		);
 	}
 
@@ -614,8 +657,24 @@ async function configureSettings(options, interactive, source) {
 	return { ...source, port, publicUrl, start };
 }
 
+async function configureStorage(options, interactive, source) {
+	currentStep = 'Choosing the files location';
+	step(3, TOTAL_STEPS, 'Choosing the files location');
+
+	let filesDir = resolveFilesDir(options.filesDir, source.installDir);
+	if (interactive && options.filesDir === null) {
+		filesDir = resolveFilesDir(await askFilesDir(), source.installDir);
+	}
+	if (filesDir && filesDir === source.installDir) {
+		throw new InstallError('The upload files directory must differ from the install directory.');
+	}
+	if (filesDir) success(`Upload files directory: ${filesDir}`);
+	else success('Uploads will use the Docker-managed kuva-uploads volume.');
+	return filesDir;
+}
+
 function printPlan(settings) {
-	step(3, TOTAL_STEPS, 'Reviewing the installation plan');
+	step(4, TOTAL_STEPS, 'Reviewing the installation plan');
 	note(
 		'Source',
 		settings.sourceDir
@@ -625,6 +684,7 @@ function printPlan(settings) {
 	note('Directory', settings.installDir);
 	note('Public URL', settings.publicUrl);
 	note('Port', String(settings.port));
+	note('Files', settings.filesDir ?? 'Docker volume kuva-uploads');
 	note('Start now', settings.start ? 'yes' : 'no');
 }
 
@@ -635,7 +695,7 @@ async function confirmPlan(interactive) {
 
 async function prepareSource(settings) {
 	currentStep = 'Getting the source';
-	step(4, TOTAL_STEPS, 'Getting the source');
+	step(5, TOTAL_STEPS, 'Getting the source');
 
 	if (!settings.sourceDir) {
 		if (!commandExists('git')) {
@@ -704,7 +764,7 @@ function setEnv(contents, key, value) {
 
 async function writeConfiguration(settings) {
 	currentStep = 'Writing configuration';
-	step(5, TOTAL_STEPS, 'Writing configuration');
+	step(6, TOTAL_STEPS, 'Writing configuration');
 
 	const examplePath = path.join(settings.installDir, '.env.example');
 	let template = await readFile(examplePath, 'utf8');
@@ -713,6 +773,22 @@ async function writeConfiguration(settings) {
 	const postgresPassword = randomBytes(24).toString('hex');
 	const sessionSecret = randomBytes(48).toString('hex');
 	let contents = template;
+	if (settings.filesDir) {
+		try {
+			await mkdir(settings.filesDir, { recursive: true });
+			await access(settings.filesDir, constants.W_OK);
+		} catch {
+			throw new InstallError(
+				`Cannot use ${settings.filesDir} for uploads.`,
+				'Create it with write access for the Docker user, or choose another path with --files-dir/KUVA_FILES_DIR.',
+			);
+		}
+		contents = setEnv(contents, 'UPLOADS_HOST_PATH', settings.filesDir);
+		success(`Uploads will be stored in ${settings.filesDir}.`);
+	} else {
+		contents = setEnv(contents, 'UPLOADS_HOST_PATH', '');
+		success('Uploads will use the Docker-managed kuva-uploads volume.');
+	}
 	contents = setEnv(contents, 'BASE_URL', settings.publicUrl);
 	contents = setEnv(contents, 'WEB_ORIGIN', settings.publicUrl);
 	contents = setEnv(contents, 'PUBLIC_API_URL', '');
@@ -748,7 +824,7 @@ async function writeConfiguration(settings) {
 	success(`Configuration saved to ${envPath} (mode 600).`);
 }
 
-async function validateConfiguration(settings, stepNumber = 6, totalSteps = TOTAL_STEPS) {
+async function validateConfiguration(settings, stepNumber = 7, totalSteps = TOTAL_STEPS) {
 	currentStep = 'Validating configuration';
 	step(stepNumber, totalSteps, 'Validating configuration');
 
@@ -893,11 +969,13 @@ async function updateInstallation(options, source, interactive) {
 	const appPort = envFileValue(contents, 'APP_PORT');
 	const port = portFromBinding(appPort, DEFAULT_PORT);
 	const publicUrl = envFileValue(contents, 'BASE_URL') ?? `http://localhost:${port}`;
+	const filesDir = envFileValue(contents, 'UPLOADS_HOST_PATH');
 	const settings = {
 		...source,
 		envPath,
 		port,
 		publicUrl,
+		filesDir,
 		start: true,
 		timeout: timeoutValue(options.timeout ?? DEFAULT_TIMEOUT),
 	};
@@ -908,9 +986,12 @@ async function updateInstallation(options, source, interactive) {
 	note('Config', `${settings.envPath} (preserved)`);
 	note('Public URL', settings.publicUrl);
 	note('Port', String(settings.port));
+	note('Files', settings.filesDir ?? 'Docker volume kuva-uploads');
 	note('Source', isGitCheckout(settings.installDir) ? 'Git checkout' : 'local files');
-	if (options.port !== null || options.url !== null) {
-		warn('--port and --url are ignored during an update; the existing .env is preserved.');
+	if (options.port !== null || options.url !== null || options.filesDir !== null) {
+		warn(
+			'--port, --url and --files-dir are ignored during an update; the existing .env is preserved.',
+		);
 	}
 
 	if (interactive) {
@@ -930,7 +1011,85 @@ async function updateInstallation(options, source, interactive) {
 	return 0;
 }
 
-async function buildImages(settings, stepNumber = 7, totalSteps = TOTAL_STEPS) {
+async function uninstallInstallation(options, source, interactive) {
+	currentStep = 'Preparing the uninstall';
+	const envPath = path.join(source.installDir, '.env');
+	let contents = '';
+	try {
+		contents = await readFile(envPath, 'utf8');
+	} catch {
+		// The uninstall flow only reaches here for a configured installation.
+	}
+	const filesDir = envFileValue(contents, 'UPLOADS_HOST_PATH');
+	const settings = { ...source, envPath, filesDir };
+
+	step(2, UNINSTALL_STEPS, 'Reviewing the uninstall plan');
+	note('Install', settings.installDir);
+	note('Config', options.purge ? `${envPath} (will be deleted)` : `${envPath} (preserved)`);
+	note('Data', options.purge ? 'Docker volumes will be deleted' : 'Docker volumes preserved');
+	note(
+		'Files',
+		filesDir
+			? `${filesDir} (host directory, preserved)`
+			: options.purge
+				? 'kuva-uploads volume (will be deleted)'
+				: 'Docker volume kuva-uploads (preserved)',
+	);
+	if (options.purge) {
+		warn('Purge deletes the database, named volumes and .env. This cannot be undone.');
+	}
+	if (options.filesDir !== null) {
+		warn('--files-dir has no effect during an uninstall.');
+	}
+
+	if (interactive) {
+		const proceed = await askConfirm(
+			options.purge
+				? 'Remove Kuva and delete all of its data?'
+				: 'Remove the Kuva containers and network?',
+			false,
+		);
+		if (!proceed) {
+			console.log('Uninstall cancelled. Nothing was changed.');
+			return 0;
+		}
+	}
+
+	currentStep = 'Removing Kuva';
+	step(3, UNINSTALL_STEPS, options.purge ? 'Removing Kuva and data' : 'Removing Kuva');
+	const args = ['compose', 'down'];
+	if (options.purge) args.push('-v');
+	args.push('--remove-orphans');
+	try {
+		await runCommand('docker', args, {
+			cwd: settings.installDir,
+			label: options.purge ? 'Docker Compose purge' : 'Docker Compose teardown',
+		});
+	} catch {
+		throw new InstallError(
+			'Could not remove the Kuva containers.',
+			`Run: cd ${shellQuote(settings.installDir)} && docker compose down ${options.purge ? '-v ' : ''}--remove-orphans`,
+		);
+	}
+
+	let configRemoved = false;
+	if (options.purge) {
+		try {
+			await rm(envPath, { force: true });
+			configRemoved = true;
+			success(`Removed ${envPath}.`);
+		} catch (error) {
+			warn(
+				`Could not remove ${envPath}: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
+	}
+
+	printUninstallSuccess(settings, options.purge, configRemoved);
+	return 0;
+}
+
+async function buildImages(settings, stepNumber = 8, totalSteps = TOTAL_STEPS) {
 	if (!settings.start) {
 		skipStep(stepNumber, totalSteps, 'Building images');
 		return;
@@ -956,7 +1115,7 @@ async function buildImages(settings, stepNumber = 7, totalSteps = TOTAL_STEPS) {
 	success(`Images built in ${Math.round((Date.now() - started) / 1000)}s.`);
 }
 
-async function startServices(settings, stepNumber = 8, totalSteps = TOTAL_STEPS) {
+async function startServices(settings, stepNumber = 9, totalSteps = TOTAL_STEPS) {
 	if (!settings.start) {
 		skipStep(stepNumber, totalSteps, 'Starting services');
 		return;
@@ -1015,7 +1174,7 @@ async function checkEndpoint(localUrl, endpoint, label) {
 	}
 }
 
-async function verifyInstallation(settings, stepNumber = 9, totalSteps = TOTAL_STEPS) {
+async function verifyInstallation(settings, stepNumber = 10, totalSteps = TOTAL_STEPS) {
 	currentStep = 'Verifying the installation';
 	step(stepNumber, totalSteps, 'Verifying the installation');
 	const localUrl = `http://127.0.0.1:${settings.port}`;
@@ -1081,6 +1240,7 @@ function printSuccess(settings) {
 	note('Docs', `${settings.publicUrl}/api/docs`);
 	note('Install', settings.installDir);
 	note('Config', `${settings.envPath} (mode 600)`);
+	note('Files', settings.filesDir ?? 'Docker volume kuva-uploads');
 	blank();
 	console.log(`  ${paint('bold', 'Next steps')}`);
 	muted('1. Open the setup URL and create the administrator account.');
@@ -1095,7 +1255,9 @@ function printSuccess(settings) {
 	blank();
 	printManage(settings);
 	blank();
-	muted(`Back up ${settings.envPath} and the kuva-postgres and kuva-uploads volumes.`);
+	muted(
+		`Back up ${settings.envPath}, the kuva-postgres volume and ${settings.filesDir ?? 'the kuva-uploads volume'}.`,
+	);
 	blank();
 }
 
@@ -1107,10 +1269,41 @@ function printUpdateSuccess(settings) {
 	note('Docs', `${settings.publicUrl}/api/docs`);
 	note('Install', settings.installDir);
 	note('Config', `${settings.envPath} (preserved)`);
+	note('Files', settings.filesDir ?? 'Docker volume kuva-uploads');
 	blank();
 	printManage(settings);
 	blank();
 	muted('The existing .env and data volumes were preserved.');
+	blank();
+}
+
+function printUninstallSuccess(settings, purge, configRemoved) {
+	blank();
+	console.log(`  ${paint('green', '✔')} ${paint('bold', 'Kuva uninstalled.')}`);
+	blank();
+	note('Install', settings.installDir);
+	note(
+		'Config',
+		purge
+			? configRemoved
+				? 'removed'
+				: `${settings.envPath} (could not be removed)`
+			: `${settings.envPath} (preserved)`,
+	);
+	note('Data', purge ? 'Docker volumes removed' : 'Docker volumes preserved');
+	note(
+		'Files',
+		settings.filesDir
+			? `${settings.filesDir} (host directory preserved)`
+			: purge
+				? 'kuva-uploads volume removed'
+				: 'Docker volume kuva-uploads preserved',
+	);
+	blank();
+	muted('The source checkout was not deleted.');
+	if (!purge) muted('Run with --purge to delete the data volumes and .env as well.');
+	if (purge && settings.filesDir) muted('The host upload directory was not deleted.');
+	muted('The Docker images were not removed.');
 	blank();
 }
 
@@ -1120,6 +1313,7 @@ function printNoStart(settings) {
 	blank();
 	note('Config', settings.envPath);
 	note('Public URL', settings.publicUrl);
+	note('Files', settings.filesDir ?? 'Docker volume kuva-uploads');
 	blank();
 	console.log(`  Start Kuva with:`);
 	console.log(`    cd ${shellQuote(settings.installDir)} && docker compose up -d --build`);
@@ -1143,10 +1337,16 @@ async function main() {
 	if (options.branch !== null && !options.branch.trim()) {
 		throw new InstallError('The branch name cannot be empty.');
 	}
-	if (options.update && !options.start) {
+	if (options.update && options.uninstall) {
+		throw new InstallError('--update and --uninstall cannot be used together.');
+	}
+	if (options.purge && !options.uninstall) {
+		throw new InstallError('--purge can only be used with --uninstall.');
+	}
+	if ((options.update || options.uninstall) && !options.start) {
 		throw new InstallError(
-			'--no-start cannot be used with --update.',
-			'Remove --no-start to rebuild and restart the existing installation.',
+			'--no-start cannot be used with --update or --uninstall.',
+			'Remove --no-start to rebuild or remove the existing installation.',
 		);
 	}
 
@@ -1158,11 +1358,22 @@ async function main() {
 			'Run the installer in a terminal instead of redirecting stdin/stdout.',
 		);
 	}
+	if (options.uninstall && !interactive && !options.yes) {
+		throw new InstallError(
+			'Uninstall needs confirmation.',
+			'Run with --yes for an unattended uninstall.',
+		);
+	}
 
 	banner();
 	const existingCandidate = await findExistingInstallation(options);
 	const candidateConfigured = existingCandidate ? await isConfigured(existingCandidate) : false;
-	await checkPrerequisites(options, candidateConfigured ? UPDATE_STEPS : TOTAL_STEPS);
+	const candidateSteps = candidateConfigured
+		? options.uninstall
+			? UNINSTALL_STEPS
+			: UPDATE_STEPS
+		: TOTAL_STEPS;
+	await checkPrerequisites(options, candidateSteps);
 
 	currentStep = 'Detecting the installation';
 	const source = await discoverSource(options, interactive);
@@ -1171,9 +1382,12 @@ async function main() {
 	if (installed) {
 		if (!options.start) {
 			throw new InstallError(
-				'--no-start cannot be used with an update.',
-				'Remove --no-start to rebuild and restart the existing installation.',
+				'--no-start cannot be used with an update or uninstall.',
+				'Remove --no-start to rebuild or remove the existing installation.',
 			);
+		}
+		if (options.uninstall) {
+			return await uninstallInstallation(options, source, interactive);
 		}
 		if (!options.update) {
 			if (!interactive) {
@@ -1194,6 +1408,13 @@ async function main() {
 		return await updateInstallation(options, source, interactive);
 	}
 
+	if (options.uninstall) {
+		throw new InstallError(
+			`No existing Kuva installation was found at ${source.installDir}.`,
+			'Run without --uninstall to install Kuva, or point --dir/KUVA_DIR at an installation containing .env.',
+		);
+	}
+
 	if (options.update) {
 		throw new InstallError(
 			`No existing Kuva installation was found at ${source.installDir}.`,
@@ -1203,6 +1424,7 @@ async function main() {
 
 	const settings = await configureSettings(options, interactive, source);
 	if (!settings) return 0;
+	settings.filesDir = await configureStorage(options, interactive, source);
 	settings.timeout = timeoutValue(options.timeout ?? DEFAULT_TIMEOUT);
 	printPlan(settings);
 	if (!(await confirmPlan(interactive))) {
@@ -1215,9 +1437,9 @@ async function main() {
 	await validateConfiguration(settings);
 
 	if (!settings.start) {
-		skipStep(7, TOTAL_STEPS, 'Building images');
-		skipStep(8, TOTAL_STEPS, 'Starting services');
-		skipStep(9, TOTAL_STEPS, 'Verifying the installation');
+		skipStep(8, TOTAL_STEPS, 'Building images');
+		skipStep(9, TOTAL_STEPS, 'Starting services');
+		skipStep(10, TOTAL_STEPS, 'Verifying the installation');
 		printNoStart(settings);
 		return 0;
 	}

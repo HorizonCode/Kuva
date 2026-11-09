@@ -13,7 +13,7 @@ This is the long-form deployment guide: requirements, the guided installer, the 
 
 ## Guided install
 
-The installer is a Node.js application using Inquirer for prompts. `install.sh` is a small curl-friendly bootstrap that downloads or finds the source, installs the installer's prompt dependency, and hands off to the Node flow. A new install walks through nine numbered steps: prerequisites, settings, a review, source download, `.env` generation, validation, image build, startup and health verification. An update uses seven: prerequisites, review, source refresh, validation, build, restart and verification.
+The installer is a Node.js application using Inquirer for prompts. `install.sh` is a small curl-friendly bootstrap that downloads or finds the source, installs the installer's prompt dependency, and hands off to the Node flow. A new install walks through ten numbered steps: prerequisites, settings, files location, a review, source download, `.env` generation, validation, image build, startup and health verification. The files location step accepts a host directory for uploads, or blank for the Docker-managed `kuva-uploads` volume. An update uses seven: prerequisites, review, source refresh, validation, build, restart and verification. An uninstall uses three: prerequisites, review and removal.
 
 On a machine with Docker, Docker Compose v2, `git`, `curl`, Node.js 20.17+ and npm, clone the repository with an account that has access and run the installer:
 
@@ -63,13 +63,16 @@ For unattended installs, pass `--yes` and supply the settings as flags or enviro
 | `--url URL`        | `KUVA_URL`        | Public HTTP(S) origin used for links and Open Graph tags.          |
 | `--timeout SECS`   | `KUVA_TIMEOUT`    | Seconds to wait for a healthy install (default `300`).             |
 | `--source-dir DIR` | `KUVA_SOURCE_DIR` | Use an existing checkout instead of cloning.                       |
+| `--files-dir PATH` | `KUVA_FILES_DIR`  | Host directory for uploaded files (default: named volume).         |
 | `--update`         | `KUVA_UPDATE`     | Update an existing installation in place.                          |
+| `--uninstall`      | `KUVA_UNINSTALL`  | Remove the containers and network (keeps `.env` and volumes).      |
+| `--purge`          | `KUVA_PURGE`      | With `--uninstall`, also delete the data volumes and `.env`.       |
 | `--no-start`       | —                 | Write `.env` without building or starting containers.              |
 | `-y`, `--yes`      | —                 | Unattended mode; never prompt.                                     |
 | `--interactive`    | —                 | Force prompts even when stdout is redirected.                      |
 | `-h`, `--help`     | —                 | Show every option.                                                 |
 
-`KUVA_REPO_URL` is also accepted as a full clone URL and overrides `KUVA_REPO`. Remote installs default to `HorizonCode/Kuva`; use `--repo` or `KUVA_REPO` to install a fork. Running `./install.sh` from an existing checkout configures that checkout; `KUVA_SOURCE_DIR=/path` selects one explicitly. `KUVA_UPDATE=1` is equivalent to `--update`; updates ignore `--port` and `--url` because the existing `.env` is preserved. The bootstrap installs `@inquirer/prompts` into `scripts/installer/node_modules` on first use. The generated `.env` is mode 600, contains a generated database password and session secret, and is never printed.
+`KUVA_REPO_URL` is also accepted as a full clone URL and overrides `KUVA_REPO`. Remote installs default to `HorizonCode/Kuva`; use `--repo` or `KUVA_REPO` to install a fork. Running `./install.sh` from an existing checkout configures that checkout; `KUVA_SOURCE_DIR=/path` selects one explicitly. `KUVA_UPDATE=1`, `KUVA_UNINSTALL=1` and `KUVA_PURGE=1` are equivalent to `--update`, `--uninstall` and `--purge`; `KUVA_FILES_DIR` is equivalent to `--files-dir`, and relative files paths resolve from the install directory. Updates ignore `--port`, `--url` and `--files-dir` because the existing `.env` is preserved. The bootstrap installs `@inquirer/prompts` into `scripts/installer/node_modules` on first use. The generated `.env` is mode 600, contains a generated database password and session secret, and is never printed.
 
 ## Quick start with Docker
 
@@ -89,12 +92,12 @@ What the compose stack does:
 
 - `postgres` — PostgreSQL 17, healthy-gated, **not published to the host**, named volume `kuva-postgres`.
 - `dragonfly` — DragonflyDB for hashed, expiring invitation codes, named volume `kuva-dragonfly`.
-- `api` — migrations on boot, non-root Bun process, uploads on named volume `kuva-uploads`, health check `/api/health`; internal port `3001` only.
+- `api` — migrations on boot, non-root Bun process, uploads on named volume `kuva-uploads` or the `UPLOADS_HOST_PATH` bind mount, health check `/api/health`; internal port `3001` only.
 - `cleanup` — separate non-root Bun worker that deletes expired uploads, files and quota usage on a schedule.
 - `web` — SvelteKit built with `svelte-adapter-bun`, health check `/healthz`; internal port `3000` only.
 - `caddy` — the only published service. It listens on `APP_PORT` (default `3001`), routes `/api`, `/t`, `/s`, `/og-card.png` and raw `.../raw` requests to the API, and share pages (`/i`, `/f`, `/p`, `/l`) plus everything else to the web app.
 
-Stop with `docker compose down`. This keeps all volumes. To remove everything (including images, database and outstanding invitations), use `docker compose down -v` — only when you mean it.
+Stop with `docker compose down`. This keeps all volumes and host bind directories. To remove everything (including images, database and outstanding invitations), use `docker compose down -v` — only when you mean it; a bind-mounted upload directory on the host is not removed.
 
 ### One public origin
 
@@ -126,7 +129,37 @@ git pull
 docker compose up -d --build
 ```
 
+To move uploads to a host directory, stop the file-writing services, copy the existing volume contents, set `UPLOADS_HOST_PATH` in `.env`, and start the stack:
+
+```bash
+docker compose stop api cleanup
+mkdir -p /srv/kuva/uploads
+docker compose cp api:/data/uploads/. /srv/kuva/uploads/
+# Add UPLOADS_HOST_PATH=/srv/kuva/uploads to .env
+docker compose up -d
+```
+
+The directory must be writable by the container's `bun` user. The old named volume is left intact; remove it only after verifying the new location. New installs can set this with `--files-dir`; updates preserve `.env`.
+
 Migrations run automatically inside the API container. The API image includes the generated Drizzle migration journal and SQL.
+
+### Uninstalling
+
+To remove the containers and network without touching your data:
+
+```bash
+./install.sh --uninstall
+```
+
+This runs `docker compose down --remove-orphans`. It keeps `.env`, the named volumes, host upload directories and the source checkout, so running the installer again afterwards starts from the existing configuration. To delete the database, named volumes and `.env` as well:
+
+```bash
+./install.sh --uninstall --purge
+```
+
+`--purge` runs `docker compose down -v --remove-orphans` and then removes `.env`; it cannot be undone. A bind-mounted upload directory (`UPLOADS_HOST_PATH`/`--files-dir`) is never deleted, and neither are the checkout or the Docker images. Both commands ask for confirmation; `--yes` is required when there is no terminal. Select another installation with `--dir`/`KUVA_DIR`. `--purge` requires `--uninstall`, and `--update` cannot be combined with `--uninstall`.
+
+The manual equivalent for the non-destructive path is `docker compose down --remove-orphans`; add `-v` only when you mean to delete the data.
 
 ---
 
@@ -147,6 +180,7 @@ All variables are documented in [`.env.example`](../.env.example). The important
 | `DRAGONFLY_PORT` / `TEST_REDIS_URL`           | `6379` / DB `15`           | Dev container port and the isolated Redis database used by tests.                                           |
 | `SESSION_SECRET`                              | —                          | Signs session/key hashes. Required in production; use `openssl rand -base64 48`.                            |
 | `STORAGE_PATH`                                | `./data/uploads`           | Original and thumbnail directory. Compose overrides to `/data/uploads`.                                     |
+| `UPLOADS_HOST_PATH`                           | empty                      | Docker-only host directory bind-mounted at `/data/uploads`; empty uses the `kuva-uploads` named volume.     |
 | `MAX_FILE_SIZE`                               | `26214400` (25 MiB)        | Per-file upload limit. Keep proxy body limits at least as large.                                            |
 | `ALLOWED_TYPES`                               | PNG, JPEG, GIF, WebP, AVIF | MIME allowlist; magic bytes are independently verified.                                                     |
 | `STRIP_METADATA`                              | `true`                     | Re-encodes non-animated images to remove EXIF/GPS.                                                          |
@@ -295,7 +329,7 @@ If you replace Caddy entirely, route `/api`, `/i`, `/t`, `/f`, `/p`, `/s`, `/l`,
 
 ## Backups and restore
 
-Back up **both** the database and `/data/uploads`; one without the other leaves broken uploads or orphan files.
+Back up **both** the database and upload storage; one without the other leaves broken uploads or orphan files. Uploads live in `/data/uploads` inside the API container, backed by the `kuva-uploads` volume by default or by `UPLOADS_HOST_PATH` when set.
 
 ```bash
 mkdir -p backups
@@ -309,7 +343,7 @@ docker compose exec -T postgres pg_dump \
 docker compose cp api:/data/uploads "./backups/uploads-$(date +%F)"
 ```
 
-For a fully consistent snapshot, put the stack in maintenance mode (or stop `api`, `web` and `cleanup`) while copying. Uploads and DB rows are written together, but a backup taken mid-upload can contain a row whose file is absent.
+When `UPLOADS_HOST_PATH` is set, you can back up that host directory directly; the `docker compose cp` command still works because `/data/uploads` is the bind mount. For a fully consistent snapshot, put the stack in maintenance mode (or stop `api`, `web` and `cleanup`) while copying. Uploads and DB rows are written together, but a backup taken mid-upload can contain a row whose file is absent.
 
 Restore:
 

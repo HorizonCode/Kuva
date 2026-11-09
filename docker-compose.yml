@@ -55,7 +55,9 @@ services:
       NOTIFY_CHANNEL: ${NOTIFY_CHANNEL:-kuva_events}
       REDIS_URL: redis://dragonfly:6379
     volumes:
-      - kuva-uploads:/data/uploads
+      # Set UPLOADS_HOST_PATH in .env to bind-mount a host directory; an empty
+      # value keeps the Docker-managed kuva-uploads named volume.
+      - ${UPLOADS_HOST_PATH:-kuva-uploads}:/data/uploads
     depends_on:
       postgres:
         condition: service_healthy
@@ -89,7 +91,7 @@ services:
       EXPIRED_CLEANUP_INTERVAL_MS: ${EXPIRED_CLEANUP_INTERVAL_MS:-60000}
       EXPIRED_CLEANUP_BATCH_SIZE: ${EXPIRED_CLEANUP_BATCH_SIZE:-100}
     volumes:
-      - kuva-uploads:/data/uploads
+      - ${UPLOADS_HOST_PATH:-kuva-uploads}:/data/uploads
     depends_on:
       postgres:
         condition: service_healthy
