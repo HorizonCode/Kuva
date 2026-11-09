@@ -1,0 +1,214 @@
+import {
+	DEFAULT_INSTANCE_SETTINGS,
+	DEFAULT_QUOTA_BYTES,
+	uuidv7,
+	type InstanceSettingsDTO,
+} from '@kuva/shared';
+import { relations } from 'drizzle-orm';
+import {
+	bigint,
+	boolean,
+	index,
+	integer,
+	jsonb,
+	pgEnum,
+	pgTable,
+	text,
+	timestamp,
+	uniqueIndex,
+	uuid,
+	varchar,
+} from 'drizzle-orm/pg-core';
+
+export const userRole = pgEnum('user_role', ['admin', 'user']);
+export const uploadStatus = pgEnum('upload_status', ['processing', 'ready', 'failed']);
+export const uploadSource = pgEnum('upload_source', ['web', 'sharex', 'xerahs', 'api']);
+export const uploadKind = pgEnum('upload_kind', ['image', 'file', 'text', 'link']);
+
+const id = () =>
+	uuid('id')
+		.primaryKey()
+		.$defaultFn(() => uuidv7());
+
+const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow();
+const updatedAt = () => timestamp('updated_at', { withTimezone: true }).notNull().defaultNow();
+
+export const users = pgTable(
+	'users',
+	{
+		id: id(),
+		username: varchar('username', { length: 32 }).notNull().unique(),
+		passwordHash: text('password_hash').notNull(),
+		role: userRole('role').notNull().default('user'),
+		quotaBytes: bigint('quota_bytes', { mode: 'number' }).notNull().default(DEFAULT_QUOTA_BYTES),
+		storageUsedBytes: bigint('storage_used_bytes', { mode: 'number' }).notNull().default(0),
+		disabled: boolean('disabled').notNull().default(false),
+		createdAt: createdAt(),
+		updatedAt: updatedAt(),
+	},
+	(table) => [index('users_created_at_idx').on(table.createdAt)],
+);
+
+export const sessions = pgTable(
+	'sessions',
+	{
+		id: id(),
+		userId: uuid('user_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		tokenHash: text('token_hash').notNull(),
+		userAgent: text('user_agent'),
+		ip: text('ip'),
+		createdAt: createdAt(),
+		lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
+		expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+		revokedAt: timestamp('revoked_at', { withTimezone: true }),
+	},
+	(table) => [
+		uniqueIndex('sessions_token_hash_idx').on(table.tokenHash),
+		index('sessions_user_id_idx').on(table.userId),
+		index('sessions_expires_at_idx').on(table.expiresAt),
+	],
+);
+
+export const apiKeys = pgTable(
+	'api_keys',
+	{
+		id: id(),
+		userId: uuid('user_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		name: varchar('name', { length: 64 }).notNull().default('API key'),
+		keyHash: text('key_hash').notNull(),
+		prefix: varchar('prefix', { length: 16 }).notNull(),
+		lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+		revokedAt: timestamp('revoked_at', { withTimezone: true }),
+		createdAt: createdAt(),
+	},
+	(table) => [
+		uniqueIndex('api_keys_key_hash_idx').on(table.keyHash),
+		index('api_keys_user_id_idx').on(table.userId),
+	],
+);
+
+export const uploads = pgTable(
+	'uploads',
+	{
+		id: id(),
+		shortId: varchar('short_id', { length: 12 }).notNull(),
+		userId: uuid('user_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		kind: uploadKind('kind').notNull().default('image'),
+		name: varchar('name', { length: 180 }).notNull(),
+		originalName: varchar('original_name', { length: 255 }).notNull(),
+		mimeType: varchar('mime_type', { length: 80 }).notNull(),
+		extension: varchar('extension', { length: 16 }).notNull(),
+		sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
+		width: integer('width'),
+		height: integer('height'),
+		thumbWidth: integer('thumb_width'),
+		thumbHeight: integer('thumb_height'),
+		textContent: text('text_content'),
+		targetUrl: text('target_url'),
+		views: bigint('views', { mode: 'number' }).notNull().default(0),
+		status: uploadStatus('status').notNull().default('processing'),
+		source: uploadSource('source').notNull().default('api'),
+		deleteTokenHash: text('delete_token_hash').notNull(),
+		passwordHash: text('password_hash'),
+		passwordSalt: text('password_salt'),
+		protectedPayload: text('protected_payload'),
+		deleteOnRead: boolean('delete_on_read').notNull().default(false),
+		expiresAt: timestamp('expires_at', { withTimezone: true }),
+		createdAt: createdAt(),
+		updatedAt: updatedAt(),
+	},
+	(table) => [
+		uniqueIndex('uploads_short_id_idx').on(table.shortId),
+		index('uploads_user_id_idx').on(table.userId),
+		index('uploads_user_created_idx').on(table.userId, table.createdAt),
+		index('uploads_created_at_idx').on(table.createdAt),
+		index('uploads_status_idx').on(table.status),
+		index('uploads_kind_idx').on(table.kind),
+		index('uploads_expires_at_idx').on(table.expiresAt),
+	],
+);
+
+/** A single row (id = 1) holds the owner's instance branding and public address. */
+export const instanceSettings = pgTable('instance_settings', {
+	id: integer('id').primaryKey().default(1),
+	name: varchar('name', { length: 64 }).notNull().default(DEFAULT_INSTANCE_SETTINGS.name),
+	headline: varchar('headline', { length: 80 })
+		.notNull()
+		.default(DEFAULT_INSTANCE_SETTINGS.headline),
+	headlineAccent: varchar('headline_accent', { length: 80 })
+		.notNull()
+		.default(DEFAULT_INSTANCE_SETTINGS.headlineAccent),
+	description: text('description').notNull().default(DEFAULT_INSTANCE_SETTINGS.description),
+	footerText: varchar('footer_text', { length: 160 })
+		.notNull()
+		.default(DEFAULT_INSTANCE_SETTINGS.footerText),
+	accentColor: varchar('accent_color', { length: 7 })
+		.notNull()
+		.default(DEFAULT_INSTANCE_SETTINGS.accentColor),
+	backgroundColor: varchar('background_color', { length: 7 })
+		.notNull()
+		.default(DEFAULT_INSTANCE_SETTINGS.backgroundColor),
+	surfaceColor: varchar('surface_color', { length: 7 })
+		.notNull()
+		.default(DEFAULT_INSTANCE_SETTINGS.surfaceColor),
+	textColor: varchar('text_color', { length: 7 })
+		.notNull()
+		.default(DEFAULT_INSTANCE_SETTINGS.textColor),
+	cornerShape: varchar('corner_shape', { length: 16 })
+		.notNull()
+		.default(DEFAULT_INSTANCE_SETTINGS.cornerShape),
+	borderRadius: integer('border_radius').notNull().default(DEFAULT_INSTANCE_SETTINGS.borderRadius),
+	font: varchar('font', { length: 24 }).notNull().default(DEFAULT_INSTANCE_SETTINGS.font),
+	customFont: jsonb('custom_font').$type<InstanceSettingsDTO['customFont']>(),
+	monoFont: varchar('mono_font', { length: 24 })
+		.notNull()
+		.default(DEFAULT_INSTANCE_SETTINGS.monoFont),
+	customMonoFont: jsonb('custom_mono_font').$type<InstanceSettingsDTO['customMonoFont']>(),
+	logo: text('logo'),
+	// Null falls back to BASE_URL so existing deployments keep working.
+	publicUrl: text('public_url'),
+	updatedAt: updatedAt(),
+});
+
+/** A single-row table for the owner-authored public home page. */
+export const instancePages = pgTable('instance_pages', {
+	id: varchar('id', { length: 32 }).primaryKey().default('home'),
+	source: text('source').notNull(),
+	html: text('html').notNull(),
+	updatedAt: updatedAt(),
+});
+
+export const usersRelations = relations(users, ({ many }) => ({
+	sessions: many(sessions),
+	apiKeys: many(apiKeys),
+	uploads: many(uploads),
+}));
+
+export const sessionsRelations = relations(sessions, ({ one }) => ({
+	user: one(users, { fields: [sessions.userId], references: [users.id] }),
+}));
+
+export const apiKeysRelations = relations(apiKeys, ({ one }) => ({
+	user: one(users, { fields: [apiKeys.userId], references: [users.id] }),
+}));
+
+export const uploadsRelations = relations(uploads, ({ one }) => ({
+	user: one(users, { fields: [uploads.userId], references: [users.id] }),
+}));
+
+export type UserRow = typeof users.$inferSelect;
+export type NewUserRow = typeof users.$inferInsert;
+export type SessionRow = typeof sessions.$inferSelect;
+export type ApiKeyRow = typeof apiKeys.$inferSelect;
+export type UploadRow = typeof uploads.$inferSelect;
+export type NewUploadRow = typeof uploads.$inferInsert;
+export type InstanceSettingsRow = typeof instanceSettings.$inferSelect;
+export type NewInstanceSettingsRow = typeof instanceSettings.$inferInsert;
+export type InstancePageRow = typeof instancePages.$inferSelect;
+export type NewInstancePageRow = typeof instancePages.$inferInsert;

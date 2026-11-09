@@ -1,0 +1,7 @@
+node_modules
+bun.lock
+apps/web/build
+apps/web/.svelte-kit
+apps/api/drizzle/meta
+data
+.test-storage

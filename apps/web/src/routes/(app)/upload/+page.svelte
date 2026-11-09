@@ -1,0 +1,798 @@
+<script lang="ts">
+	import {
+		ArrowRight,
+		CalendarClock,
+		CloudUpload,
+		Code2,
+		ExternalLink,
+		FileText,
+		HardDrive,
+		Image as ImageIcon,
+		KeyRound,
+		Link2,
+		Lock,
+		ShieldCheck,
+		Sparkles,
+		Timer,
+		Zap,
+	} from '@lucide/svelte';
+	import { formatBytes, relativeTime } from '@kuva/shared';
+	import Button from '$lib/components/Button.svelte';
+	import CodeEditor from '@kuva/code-editor/CodeEditor.svelte';
+	import CodeLanguageSelect from '$lib/components/CodeLanguageSelect.svelte';
+	import PageHeader from '$lib/components/PageHeader.svelte';
+	import QuotaBar from '$lib/components/QuotaBar.svelte';
+	import UploadDropzone from '$lib/components/UploadDropzone.svelte';
+	import UploadQueue from '$lib/components/UploadQueue.svelte';
+	import { Badge } from '$lib/components/ui/badge';
+	import { Button as UiButton } from '$lib/components/ui/button';
+	import { Checkbox } from '$lib/components/ui/checkbox';
+	import { Input } from '$lib/components/ui/input';
+	import { Label } from '$lib/components/ui/label';
+	import { detectCodeLanguage, languageName, type CodeLanguage } from '@kuva/code-editor';
+	import { gallery } from '$lib/realtime/gallery.svelte';
+	import { viewerPath } from '$lib/upload-links';
+	import { instance } from '$lib/instance.svelte';
+
+	type Mode = 'image' | 'file' | 'text' | 'link';
+
+	let mode = $state<Mode>('image');
+	let text = $state('');
+	let languageChoice = $state('auto');
+	let editorLanguage = $state('plaintext');
+	let detectedLanguage = $state<CodeLanguage | null>(null);
+	let url = $state('');
+	let submitting = $state(false);
+	let linkAction = $state<'short' | 'share' | null>(null);
+	let protect = $state(false);
+	let sharePassword = $state('');
+	let deleteOnRead = $state(false);
+	let expireEnabled = $state(false);
+	let expiresAt = $state('');
+
+	const modes: Array<{ id: Mode; label: string; icon: typeof ImageIcon; hint: string }> = [
+		{
+			id: 'image',
+			label: 'Images',
+			icon: ImageIcon,
+			hint: 'Drop multiple images at once. Each gets its own link and upload status.',
+		},
+		{
+			id: 'file',
+			label: 'Files',
+			icon: FileText,
+			hint: 'Send any file type with a private download link.',
+		},
+		{
+			id: 'text',
+			label: 'Text',
+			icon: Code2,
+			hint: 'Paste text or code; the language is detected automatically.',
+		},
+		{
+			id: 'link',
+			label: 'Links',
+			icon: Link2,
+			hint: 'Shorten a destination or wrap it in a share page.',
+		},
+	];
+
+	const kindMeta: Record<
+		Mode,
+		{ label: string; icon: typeof ImageIcon; chipClass: string }
+	> = {
+		image: {
+			label: 'Image',
+			icon: ImageIcon,
+			chipClass: 'border-mauve/15 bg-mauve/[0.06] text-mauve',
+		},
+		file: {
+			label: 'File',
+			icon: FileText,
+			chipClass: 'border-yellow/15 bg-yellow/[0.06] text-yellow',
+		},
+		text: {
+			label: 'Text',
+			icon: Code2,
+			chipClass: 'border-lavender/15 bg-lavender/[0.06] text-lavender',
+		},
+		link: {
+			label: 'Link',
+			icon: Link2,
+			chipClass: 'border-peach/15 bg-peach/[0.06] text-peach',
+		},
+	};
+
+	const recent = $derived(gallery.uploads.slice(0, 5));
+	const activeMode = $derived(modes.find((item) => item.id === mode) ?? modes[0]!);
+	const activeLanguageName = $derived(
+		languageChoice === 'auto'
+			? (detectedLanguage?.name ?? 'Plain text')
+			: languageName(languageChoice),
+	);
+	const languageSource = $derived(
+		languageChoice === 'auto' ? (detectedLanguage ? 'detected' : 'auto') : 'manual',
+	);
+	const urlHost = $derived.by(() => {
+		if (!url.trim()) return null;
+		try {
+			return new URL(url.trim()).hostname;
+		} catch {
+			return null;
+		}
+	});
+	const activeShareCount = $derived(
+		Number(protect) + Number(deleteOnRead) + Number(expireEnabled),
+	);
+	const remainingBytes = $derived(
+		gallery.quota
+			? Math.max(0, gallery.quota.quotaBytes - gallery.quota.usedBytes)
+			: null,
+	);
+
+	$effect(() => {
+		const source = text;
+		const choice = languageChoice;
+
+		if (choice !== 'auto') {
+			editorLanguage = choice;
+			return;
+		}
+
+		if (!source.trim()) {
+			detectedLanguage = null;
+			editorLanguage = 'plaintext';
+			return;
+		}
+
+		const timer = window.setTimeout(() => {
+			const detected = detectCodeLanguage(source);
+			detectedLanguage = detected;
+			if (languageChoice === 'auto') editorLanguage = detected?.id ?? 'plaintext';
+		}, 180);
+
+		return () => window.clearTimeout(timer);
+	});
+
+	function localDateTimeValue(date: Date): string {
+		return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+	}
+
+	const minExpiry = localDateTimeValue(new Date(Date.now() + 60_000));
+	const passwordValid = $derived(sharePassword.length >= 8 && sharePassword.length <= 200);
+	const expiryValid = $derived(
+		!expireEnabled ||
+			(expiresAt !== '' &&
+				!Number.isNaN(new Date(expiresAt).getTime()) &&
+				new Date(expiresAt).getTime() > Date.now()),
+	);
+	const protectionValid = $derived((!protect || passwordValid) && expiryValid);
+	const shareOptions = $derived({
+		password: protect && passwordValid ? sharePassword : undefined,
+		deleteOnRead,
+		expiresAt: expireEnabled && expiryValid ? new Date(expiresAt).toISOString() : undefined,
+	});
+
+	function toggleProtection(checked: boolean): void {
+		protect = checked;
+		if (!checked) sharePassword = '';
+	}
+
+	function toggleExpiry(checked: boolean): void {
+		expireEnabled = checked;
+		if (!checked) expiresAt = '';
+	}
+
+	function modeFormatHint(): string {
+		if (mode === 'image') return 'PNG, JPEG, GIF, WebP, AVIF';
+		if (mode === 'file') return 'Any file type · 25 MiB max';
+		if (mode === 'text') return 'Plain text or code · 1 MiB max';
+		return 'Instant redirect or share page';
+	}
+
+	async function submitText(): Promise<void> {
+		if (!text.trim() || !protectionValid || submitting) return;
+		submitting = true;
+		try {
+			const ok = await gallery.uploadText(text, shareOptions);
+			if (ok) {
+				text = '';
+				languageChoice = 'auto';
+				detectedLanguage = null;
+			}
+		} finally {
+			submitting = false;
+		}
+	}
+
+	async function submitLink(share = false): Promise<void> {
+		if (!url.trim() || !protectionValid || submitting) return;
+		submitting = true;
+		linkAction = share ? 'share' : 'short';
+		try {
+			const ok = await gallery.createLink(url.trim(), share ? 'share' : 'short', shareOptions);
+			if (ok) url = '';
+		} finally {
+			submitting = false;
+			linkAction = null;
+		}
+	}
+</script>
+
+<svelte:head>
+	<title>Upload · {instance.settings.name}</title>
+	<meta
+		name="description"
+		content={`Upload images, files, text and links to your ${instance.settings.name} gallery.`}
+	/>
+</svelte:head>
+
+<div>
+	<PageHeader
+		eyebrow="Workspace"
+		title="New upload"
+		description="Bring an image, file, paste or link into your library — each gets its own private link."
+	>
+		{#snippet actions()}
+			<UiButton variant="secondary" href="/gallery" class="shrink-0">
+				Open gallery
+				<ArrowRight class="size-4" aria-hidden="true" />
+			</UiButton>
+		{/snippet}
+	</PageHeader>
+
+	<section class="hero-panel overflow-hidden" aria-labelledby="upload-stage-title">
+		<div
+			class="flex flex-col gap-4 border-b border-white/[0.055] p-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-5"
+		>
+			<div class="flex min-w-0 items-center gap-3">
+				<span
+					class="border-mauve/15 bg-mauve/[0.06] text-mauve grid size-9 shrink-0 place-items-center rounded-xl border"
+				>
+					<CloudUpload class="size-4" aria-hidden="true" />
+				</span>
+				<div class="min-w-0">
+					<h2
+						id="upload-stage-title"
+						class="text-[14px] font-semibold tracking-[-0.025em] text-text"
+					>
+						Choose a source
+					</h2>
+					<p class="text-overlay0 mt-0.5 truncate text-[10.5px] leading-5">
+						{activeMode.hint}
+					</p>
+				</div>
+			</div>
+
+			<div
+				class="segmented hide-scrollbar max-w-full self-start overflow-x-auto sm:self-auto"
+				aria-label="Upload type"
+			>
+				{#each modes as item (item.id)}
+					{@const Icon = item.icon}
+					<button
+						type="button"
+						class="segment shrink-0"
+						data-active={mode === item.id}
+						aria-pressed={mode === item.id}
+						onclick={() => (mode = item.id)}
+					>
+						<Icon class="size-3.5" aria-hidden="true" />
+						{item.label}
+					</button>
+				{/each}
+			</div>
+		</div>
+
+		<div class="p-3 sm:p-5">
+			{#if mode === 'image'}
+				<UploadDropzone
+					kind="image"
+					sharePassword={shareOptions.password}
+					{deleteOnRead}
+					expiresAt={shareOptions.expiresAt}
+					disabled={!protectionValid}
+				/>
+			{:else if mode === 'file'}
+				<UploadDropzone
+					kind="file"
+					sharePassword={shareOptions.password}
+					{deleteOnRead}
+					expiresAt={shareOptions.expiresAt}
+					disabled={!protectionValid}
+				/>
+			{:else if mode === 'text'}
+				<div
+					class="bg-crust/25 overflow-hidden rounded-[var(--radius-xl)] border border-white/[0.07]"
+				>
+					<div
+						class="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.055] px-4 py-3"
+					>
+						<div class="flex min-w-0 items-center gap-2.5">
+							<span
+								class="border-lavender/15 bg-lavender/[0.06] text-lavender grid size-8 shrink-0 place-items-center rounded-lg border"
+							>
+								<Code2 class="size-3.5" aria-hidden="true" />
+							</span>
+							<div class="min-w-0">
+								<p class="text-text text-[11.5px] font-medium">Paste text or code</p>
+								<p class="text-overlay0 mt-0.5 text-[9.5px]">
+									Language is detected while you type.
+								</p>
+							</div>
+						</div>
+						<div class="flex min-w-0 items-center gap-2">
+							<span
+								class="text-overlay0 hidden max-w-44 items-center gap-1.5 truncate rounded-full border border-white/[0.06] bg-white/[0.025] px-2 py-1 text-[9px] sm:inline-flex"
+							>
+								<span class="text-subtext0 truncate">{activeLanguageName}</span>
+								<span class="text-overlay0/70">·</span>
+								<span class="capitalize">{languageSource}</span>
+							</span>
+							<CodeLanguageSelect bind:value={languageChoice} />
+						</div>
+					</div>
+
+					<CodeEditor
+						bind:value={text}
+						language={editorLanguage}
+						height="clamp(300px, 42vh, 440px)"
+						ariaLabel="Paste content"
+					/>
+
+					<div
+						class="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.055] px-4 py-3"
+					>
+						<div class="flex items-center gap-2">
+							<Badge variant="secondary" class="text-[9px]">1 MiB max</Badge>
+							<span class="text-overlay0 text-[10px] tabular-nums">
+								{formatBytes(text.length)}
+							</span>
+						</div>
+						<Button
+							onclick={submitText}
+							loading={submitting && linkAction === null}
+							disabled={!text.trim() || !protectionValid || submitting}
+						>
+							<FileText class="size-4" aria-hidden="true" />
+							Create paste
+						</Button>
+					</div>
+				</div>
+			{:else}
+				<div class="grid gap-3 lg:grid-cols-[minmax(0,1fr)_300px]">
+					<div
+						class="bg-crust/25 flex flex-col rounded-[var(--radius-xl)] border border-white/[0.07] p-4"
+					>
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<Label for="short-url">Destination URL</Label>
+							{#if urlHost}
+								<Badge
+									variant="secondary"
+									class="max-w-48 truncate font-mono text-[9px] normal-case"
+								>
+									{urlHost}
+								</Badge>
+							{/if}
+						</div>
+						<Input
+							id="short-url"
+							bind:value={url}
+							type="url"
+							class="mt-2 h-11 text-[12px]"
+							placeholder="https://example.com/a/very/long/link"
+							autocomplete="off"
+						/>
+						<p class="text-overlay0 mt-3 max-w-lg text-[10.5px] leading-5">
+							Create a short link that redirects instantly, or a share page that presents the
+							destination before opening it.
+						</p>
+
+						{#if urlHost}
+							<div
+								class="border-mauve/12 bg-mauve/[0.035] text-subtext0 mt-4 flex items-center gap-2 rounded-xl border px-3 py-2.5 text-[10px]"
+							>
+								<Link2 class="text-mauve size-3.5 shrink-0" aria-hidden="true" />
+								<span class="truncate">
+									A new short link will point to <span class="text-text">{urlHost}</span>
+								</span>
+							</div>
+						{/if}
+					</div>
+
+					<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
+						<div
+							class="border-white/[0.07] bg-white/[0.018] flex flex-col rounded-[var(--radius-xl)] border p-4"
+						>
+							<div class="flex items-center gap-2">
+								<span
+									class="border-mauve/15 bg-mauve/[0.06] text-mauve grid size-8 place-items-center rounded-lg border"
+								>
+									<Link2 class="size-3.5" aria-hidden="true" />
+								</span>
+								<p class="text-text text-[11.5px] font-medium">Short link</p>
+							</div>
+							<p class="text-overlay0 mt-2 flex-1 text-[10px] leading-5">
+								Redirects immediately, with a deletion URL included.
+							</p>
+							<Button
+								size="sm"
+								class="mt-3 w-full justify-between"
+								onclick={() => void submitLink(false)}
+								loading={linkAction === 'short'}
+								disabled={!url.trim() || !protectionValid || submitting}
+							>
+								Create short link
+								<ArrowRight class="size-3.5" aria-hidden="true" />
+							</Button>
+						</div>
+
+						<div
+							class="border-white/[0.07] bg-white/[0.018] flex flex-col rounded-[var(--radius-xl)] border p-4"
+						>
+							<div class="flex items-center gap-2">
+								<span
+									class="border-lavender/15 bg-lavender/[0.06] text-lavender grid size-8 place-items-center rounded-lg border"
+								>
+									<ExternalLink class="size-3.5" aria-hidden="true" />
+								</span>
+								<p class="text-text text-[11.5px] font-medium">Share page</p>
+							</div>
+							<p class="text-overlay0 mt-2 flex-1 text-[10px] leading-5">
+								Previews the destination before the viewer continues.
+							</p>
+							<Button
+								variant="secondary"
+								size="sm"
+								class="mt-3 w-full justify-between"
+								onclick={() => void submitLink(true)}
+								loading={linkAction === 'share'}
+								disabled={!url.trim() || !protectionValid || submitting}
+							>
+								Create share page
+								<ArrowRight class="size-3.5" aria-hidden="true" />
+							</Button>
+						</div>
+					</div>
+				</div>
+			{/if}
+		</div>
+
+		<div
+			class="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.055] px-4 py-3 sm:px-5"
+		>
+			<div class="text-overlay0 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[9.5px]">
+				<span class="flex items-center gap-1.5">
+					<ShieldCheck class="text-green size-3" aria-hidden="true" />
+					{modeFormatHint()}
+				</span>
+				{#if mode === 'image' || mode === 'file'}
+					<span class="bg-surface2 size-0.5 rounded-full"></span>
+					<span>Multiple files supported</span>
+				{:else if mode === 'text'}
+					<span class="bg-surface2 size-0.5 rounded-full"></span>
+					<span>Shareable with safe download headers</span>
+				{:else}
+					<span class="bg-surface2 size-0.5 rounded-full"></span>
+					<span>Every link gets a deletion URL</span>
+				{/if}
+			</div>
+			<span class="text-overlay0 flex items-center gap-1.5 text-[9.5px]">
+				{#if mode === 'image' || mode === 'file'}
+					<kbd
+						class="rounded border border-white/[0.08] bg-white/[0.045] px-1 font-mono text-[9px]"
+						>⌘V</kbd
+					>
+					paste from clipboard
+				{:else if mode === 'text'}
+					Capacity updates as you paste
+				{:else}
+					HTTPS destinations recommended
+				{/if}
+			</span>
+		</div>
+	</section>
+
+	{#if gallery.tasks.length > 0}
+		<UploadQueue />
+	{/if}
+
+	<div class="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
+		<section class="card overflow-hidden" aria-labelledby="share-settings-title">
+			<div
+				class="flex items-start justify-between gap-3 border-b border-white/[0.055] p-4 sm:p-5"
+			>
+				<div class="flex items-start gap-3">
+					<span
+						class="border-mauve/15 bg-mauve/[0.06] text-mauve grid size-9 shrink-0 place-items-center rounded-xl border"
+					>
+						<Lock class="size-4" aria-hidden="true" />
+					</span>
+					<div>
+						<h2
+							id="share-settings-title"
+							class="text-[13px] font-semibold tracking-[-0.02em]"
+						>
+							Share settings
+						</h2>
+						<p class="text-overlay0 mt-1 text-[10.5px] leading-5">
+							Optional controls applied to every item in this batch.
+						</p>
+					</div>
+				</div>
+				<Badge variant="secondary">
+					{activeShareCount > 0 ? `${activeShareCount} enabled` : 'Optional'}
+				</Badge>
+			</div>
+
+			<div class="divide-y divide-white/[0.045]">
+				<div class="flex items-start gap-3 p-4 sm:px-5">
+					<Checkbox
+						id="protect-share"
+						checked={protect}
+						onCheckedChange={(checked) => toggleProtection(checked === true)}
+						class="mt-0.5"
+						aria-describedby="protect-share-help"
+					/>
+					<div class="min-w-0 flex-1">
+						<Label for="protect-share" class="flex items-center gap-1.5 text-[11.5px] font-medium">
+							<Lock class="text-mauve size-3.5" aria-hidden="true" />
+							Password protect
+						</Label>
+						<p id="protect-share-help" class="text-overlay0 mt-1 text-[10px] leading-5">
+							Content is encrypted server-side with AES-256-GCM. Viewers need the password to
+							decrypt it.
+						</p>
+						{#if protect}
+							<div class="mt-3 space-y-1.5">
+								<Label for="share-password" class="sr-only">Share password</Label>
+								<Input
+									id="share-password"
+									type="password"
+									bind:value={sharePassword}
+									autocomplete="new-password"
+									placeholder="At least 8 characters"
+									maxlength={200}
+									aria-invalid={sharePassword.length > 0 && !passwordValid}
+								/>
+								{#if sharePassword.length > 0 && !passwordValid}
+									<p class="text-red text-[10px]">Use at least 8 characters.</p>
+								{:else}
+									<p class="text-overlay0 text-[10px]">
+										Share the password separately — it is never stored in plain text.
+									</p>
+								{/if}
+							</div>
+						{/if}
+					</div>
+				</div>
+
+				<div class="flex items-start gap-3 p-4 sm:px-5">
+					<Checkbox
+						id="delete-on-read"
+						checked={deleteOnRead}
+						onCheckedChange={(checked) => (deleteOnRead = checked === true)}
+						class="mt-0.5"
+						aria-describedby="delete-on-read-help"
+					/>
+					<div>
+						<Label
+							for="delete-on-read"
+							class="flex items-center gap-1.5 text-[11.5px] font-medium"
+						>
+							<Timer class="text-yellow size-3.5" aria-hidden="true" />
+							Delete after first read
+						</Label>
+						<p id="delete-on-read-help" class="text-overlay0 mt-1 text-[10px] leading-5">
+							One-time share: the upload is removed the moment it is opened or downloaded, and every
+							link stops working.
+						</p>
+					</div>
+				</div>
+
+				<div class="flex items-start gap-3 p-4 sm:px-5">
+					<Checkbox
+						id="expire-share"
+						checked={expireEnabled}
+						onCheckedChange={(checked) => toggleExpiry(checked === true)}
+						class="mt-0.5"
+						aria-describedby="expire-share-help"
+					/>
+					<div class="min-w-0 flex-1">
+						<Label for="expire-share" class="flex items-center gap-1.5 text-[11.5px] font-medium">
+							<CalendarClock class="text-lavender size-3.5" aria-hidden="true" />
+							Expire share
+						</Label>
+						<p id="expire-share-help" class="text-overlay0 mt-1 text-[10px] leading-5">
+							Public links stop working at this date and time. The upload stays in your gallery.
+						</p>
+						{#if expireEnabled}
+							<div class="mt-3 space-y-1.5">
+								<Label for="share-expiry" class="sr-only">Expiry date and time</Label>
+								<Input
+									id="share-expiry"
+									type="datetime-local"
+									bind:value={expiresAt}
+									min={minExpiry}
+									aria-invalid={expiresAt !== '' && !expiryValid}
+								/>
+								{#if expiresAt === ''}
+									<p class="text-overlay0 text-[10px]">
+										Choose when this share should stop working.
+									</p>
+								{:else if !expiryValid}
+									<p class="text-red text-[10px]">Pick a date and time in the future.</p>
+								{:else}
+									<p class="text-overlay0 text-[10px]">
+										Expiry is enforced by the server on every public link.
+									</p>
+								{/if}
+							</div>
+						{/if}
+					</div>
+				</div>
+			</div>
+
+			<div
+				class="text-overlay0 flex items-center gap-2 border-t border-white/[0.045] px-4 py-3 text-[9.5px] sm:px-5"
+			>
+				<ShieldCheck class="text-green size-3 shrink-0" aria-hidden="true" />
+				Settings stay active for every upload made from this page.
+			</div>
+		</section>
+
+		<div class="space-y-4">
+			<section class="card p-4 sm:p-5" aria-labelledby="storage-title">
+				<div class="flex items-center justify-between gap-3">
+					<div class="flex items-center gap-2.5">
+						<span
+							class="border-mauve/15 bg-mauve/[0.06] text-mauve grid size-8 place-items-center rounded-lg border"
+						>
+							<HardDrive class="size-3.5" aria-hidden="true" />
+						</span>
+						<div>
+							<h2 id="storage-title" class="text-[12px] font-semibold">Capacity</h2>
+							<p class="text-overlay0 mt-0.5 text-[9.5px]">Storage available to you</p>
+						</div>
+					</div>
+					<span class="text-overlay0 text-[9.5px] tabular-nums">
+						{gallery.quota ? formatBytes(gallery.quota.quotaBytes) : '—'} cap
+					</span>
+				</div>
+				<div class="mt-4">
+					<QuotaBar quota={gallery.quota} />
+				</div>
+				<div class="mt-4 grid grid-cols-2 gap-2">
+					<div class="border-surface1/35 bg-surface0/30 rounded-lg border p-2.5">
+						<p class="text-overlay0 text-[9px] tracking-wide uppercase">Used</p>
+						<p class="mt-1 text-xs font-semibold tabular-nums">
+							{gallery.quota ? formatBytes(gallery.quota.usedBytes) : '—'}
+						</p>
+					</div>
+					<div class="border-surface1/35 bg-surface0/30 rounded-lg border p-2.5">
+						<p class="text-overlay0 text-[9px] tracking-wide uppercase">Remaining</p>
+						<p class="mt-1 text-xs font-semibold tabular-nums">
+							{remainingBytes !== null ? formatBytes(remainingBytes) : '—'}
+						</p>
+					</div>
+				</div>
+			</section>
+
+			<a
+				href="/settings#sharex"
+				class="card group flex items-center gap-3 p-4 transition-colors hover:border-white/[0.11]"
+			>
+				<span
+					class="border-lavender/15 bg-lavender/[0.06] text-lavender grid size-9 shrink-0 place-items-center rounded-xl border"
+				>
+					<KeyRound class="size-4" aria-hidden="true" />
+				</span>
+				<div class="min-w-0 flex-1">
+					<p class="text-text text-[11.5px] font-semibold">ShareX &amp; XerahS</p>
+					<p class="text-overlay0 mt-0.5 text-[9.5px]">Five prefilled destinations</p>
+				</div>
+				<ArrowRight
+					class="text-overlay0 group-hover:text-text size-3.5 shrink-0 transition-colors"
+					aria-hidden="true"
+				/>
+			</a>
+		</div>
+	</div>
+
+	{#if recent.length > 0}
+		<section class="mt-6" aria-labelledby="recent-uploads-title">
+			<div class="mb-3 flex items-end justify-between gap-3">
+				<div>
+					<h2
+						id="recent-uploads-title"
+						class="text-[14px] font-semibold tracking-[-0.025em]"
+					>
+						Recently uploaded
+					</h2>
+					<p class="text-overlay0 mt-1 text-[10px]">
+						Your {recent.length === 1 ? 'latest upload' : `last ${recent.length} uploads`} across
+						this library.
+					</p>
+				</div>
+				<a
+					href="/gallery"
+					class="text-overlay0 hover:text-text inline-flex shrink-0 items-center gap-1.5 text-[10.5px] font-medium transition-colors"
+				>
+					Open gallery
+					<ArrowRight class="size-3" aria-hidden="true" />
+				</a>
+			</div>
+
+			<div class="card overflow-hidden">
+				<ul class="divide-y divide-white/[0.045]">
+					{#each recent as upload (upload.id)}
+						{@const meta = kindMeta[upload.kind]}
+						{@const Icon = meta.icon}
+						<li>
+							<a
+								href={viewerPath(upload)}
+								class="group flex items-center gap-3 px-4 py-3 transition-colors hover:bg-white/[0.025]"
+							>
+								<div
+									class="bg-crust relative grid size-10 shrink-0 place-items-center overflow-hidden rounded-lg border border-white/[0.07]"
+								>
+									{#if upload.kind === 'image' && upload.status === 'ready' && upload.thumbnailUrl}
+										<img
+											src={upload.thumbnailUrl}
+											alt=""
+											class="size-full object-cover"
+											loading="lazy"
+											decoding="async"
+										/>
+									{:else}
+										<Icon class="text-overlay0 size-4" aria-hidden="true" />
+									{/if}
+								</div>
+								<div class="min-w-0 flex-1">
+									<p class="text-text truncate text-[11.5px] font-medium">{upload.name}</p>
+									<p class="text-overlay0 mt-0.5 truncate text-[9.5px]">
+										{meta.label} · {formatBytes(upload.sizeBytes)} · {relativeTime(
+											upload.createdAt,
+										)}
+									</p>
+								</div>
+								<div class="flex shrink-0 items-center gap-2">
+									{#if upload.passwordProtected}
+										<Lock class="text-mauve size-3" aria-label="Password protected" />
+									{/if}
+									{#if upload.deleteOnRead}
+										<Timer class="text-yellow size-3" aria-label="One-time upload" />
+									{/if}
+									<span class="text-overlay0 hidden font-mono text-[9px] sm:inline"
+										>{upload.shortId}</span
+									>
+									<ArrowRight
+										class="text-overlay0 group-hover:text-text size-3 transition-colors"
+										aria-hidden="true"
+									/>
+								</div>
+							</a>
+						</li>
+					{/each}
+				</ul>
+			</div>
+		</section>
+	{/if}
+
+	<div
+		class="text-overlay0 mt-6 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-white/[0.045] pt-4 text-[9.5px]"
+	>
+		<span class="flex items-center gap-1.5">
+			<ShieldCheck class="text-green size-3" aria-hidden="true" />
+			Byte-level validation
+		</span>
+		<span class="flex items-center gap-1.5">
+			<Sparkles class="text-mauve size-3" aria-hidden="true" />
+			EXIF stripped automatically
+		</span>
+		<span class="flex items-center gap-1.5">
+			<Zap class="text-yellow size-3" aria-hidden="true" />
+			Short link and deletion URL included
+		</span>
+	</div>
+</div>

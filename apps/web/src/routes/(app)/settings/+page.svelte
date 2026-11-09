@@ -1,0 +1,1004 @@
+<script lang="ts">
+	import { afterNavigate } from '$app/navigation';
+	import { onMount } from 'svelte';
+	import {
+		AlertTriangle,
+		Check,
+		Copy,
+		Download,
+		KeyRound,
+		Laptop,
+		LogOut,
+		Monitor,
+		Plus,
+		ShieldCheck,
+		Smartphone,
+		Trash2,
+		UserRound,
+		Zap,
+	} from '@lucide/svelte';
+	import type { ApiKeyDTO, SessionDTO, SharexConfig, SharexType } from '@kuva/shared';
+	import { formatBytes, formatDate, relativeTime } from '@kuva/shared';
+	import { apiErrorMessage, getApi, getApiBaseUrl } from '$lib/api';
+	import { auth } from '$lib/auth.svelte';
+	import Button from '$lib/components/Button.svelte';
+	import { Button as UiButton } from '$lib/components/ui/button';
+	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
+	import PageHeader from '$lib/components/PageHeader.svelte';
+	import Sheet from '$lib/components/Sheet.svelte';
+	import { Input } from '$lib/components/ui/input';
+	import { Label } from '$lib/components/ui/label';
+	import QuotaBar from '$lib/components/QuotaBar.svelte';
+	import { gallery } from '$lib/realtime/gallery.svelte';
+	import { realtime } from '$lib/realtime/client.svelte';
+	import { toasts } from '$lib/toasts.svelte';
+	import { cn, copyText, downloadTextFile } from '$lib/utils';
+	import { instance } from '$lib/instance.svelte';
+
+	type TabId = 'overview' | 'keys' | 'sessions' | 'sharex';
+	type UploaderClient = 'sharex' | 'xerahs';
+
+	const tabs = [
+		{ id: 'overview' as const, label: 'Overview', icon: UserRound },
+		{ id: 'keys' as const, label: 'API keys', icon: KeyRound },
+		{ id: 'sessions' as const, label: 'Sessions', icon: Monitor },
+		{ id: 'sharex' as const, label: 'Uploaders', icon: Zap },
+	];
+
+	let activeTab = $state<TabId>('overview');
+	let tabButtons: HTMLButtonElement[] = [];
+
+	let apiKeys = $state<ApiKeyDTO[]>([]);
+	let keysLoading = $state(true);
+	let keysError = $state<string | null>(null);
+	let sessions = $state<SessionDTO[]>([]);
+	let sessionsLoading = $state(true);
+	let sessionsError = $state<string | null>(null);
+
+	let createKeyOpen = $state(false);
+	let keyName = $state('Personal key');
+	let creatingKey = $state(false);
+	let createdSecret = $state<string | null>(null);
+	let createdSecretOpen = $state(false);
+	let createdSecretLabel = $state('');
+	let revokeKeyTarget = $state<ApiKeyDTO | null>(null);
+	let revokingKey = $state(false);
+
+	let revokeSessionTarget = $state<SessionDTO | null>(null);
+	let revokingSession = $state(false);
+	let signOutAllOpen = $state(false);
+	let signingOutAll = $state(false);
+
+	interface SharexEntry {
+		config: SharexConfig;
+		prefix: string;
+	}
+
+	const uploaderClients: Array<{ id: UploaderClient; label: string; hint: string }> = [
+		{ id: 'sharex', label: 'ShareX', hint: 'Windows' },
+		{ id: 'xerahs', label: 'XerahS', hint: 'Windows · macOS · Linux' },
+	];
+
+	const sharexTypeOptions: Array<{ id: SharexType; label: string; hint: string }> = [
+		{ id: 'image', label: 'Images', hint: 'Screenshots' },
+		{ id: 'file', label: 'Files', hint: 'Any file' },
+		{ id: 'text', label: 'Text', hint: 'Paste text' },
+		{ id: 'shortener', label: 'Shortener', hint: 'Short links' },
+		{ id: 'url', label: 'URL sharing', hint: 'Share pages' },
+	];
+
+	let activeUploaderClient = $state<UploaderClient>('sharex');
+	let activeSharexType = $state<SharexType>('image');
+	let sharexConfigs = $state<Record<UploaderClient, Partial<Record<SharexType, SharexEntry>>>>({
+		sharex: {},
+		xerahs: {},
+	});
+	let generatingSharex = $state(false);
+
+	const currentSessions = $derived(sessions.filter((session) => !session.current));
+	const currentSharexConfigs = $derived(sharexConfigs[activeUploaderClient]);
+	const sharexEntry = $derived(currentSharexConfigs[activeSharexType] ?? null);
+	const sharexConfig = $derived(sharexEntry?.config ?? null);
+	const sharexPrefix = $derived(sharexEntry?.prefix ?? '');
+	const uploaderLabel = $derived(
+		uploaderClients.find((client) => client.id === activeUploaderClient)?.label ?? 'ShareX',
+	);
+	const prettySharex = $derived(sharexConfig ? JSON.stringify(sharexConfig, null, 2) : '');
+	const maskedSharex = $derived(
+		prettySharex.replace(/("X-API-Key"\s*:\s*")[^"]+"/, '$1kuva_••••••••••••"'),
+	);
+
+	onMount(() => {
+		syncTabFromHash();
+		void loadKeys();
+		void loadSessions();
+		const off = realtime.onAny((event) => {
+			if (event.type === 'apikey.created') {
+				apiKeys = [
+					event.payload.apiKey,
+					...apiKeys.filter((key) => key.id !== event.payload.apiKey.id),
+				];
+			} else if (event.type === 'apikey.revoked') {
+				apiKeys = apiKeys.filter((key) => key.id !== event.payload.id);
+			} else if (event.type === 'session.revoked') {
+				sessions = sessions.filter((session) => session.id !== event.payload.sessionId);
+			}
+		});
+		return off;
+	});
+
+	afterNavigate(() => {
+		syncTabFromHash();
+	});
+
+	function syncTabFromHash(): void {
+		const hash = window.location.hash.replace('#', '');
+		if (tabs.some((tab) => tab.id === hash)) activeTab = hash as TabId;
+	}
+
+	function selectTab(tab: TabId): void {
+		activeTab = tab;
+		history.replaceState(null, '', `#${tab}`);
+	}
+
+	function onTabKeydown(event: KeyboardEvent, index: number): void {
+		let next: number;
+		if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+		else if (event.key === 'ArrowLeft') next = (index - 1 + tabs.length) % tabs.length;
+		else if (event.key === 'Home') next = 0;
+		else if (event.key === 'End') next = tabs.length - 1;
+		else return;
+		event.preventDefault();
+		const target = tabs[next];
+		if (!target) return;
+		selectTab(target.id);
+		tabButtons[next]?.focus();
+	}
+
+	async function loadKeys(): Promise<void> {
+		keysLoading = true;
+		keysError = null;
+		try {
+			const { data, error } = await getApi().api.keys.get();
+			if (error || !data) {
+				keysError = apiErrorMessage(error, 'Could not load API keys.');
+				return;
+			}
+			apiKeys = data.apiKeys;
+		} catch (error) {
+			keysError = apiErrorMessage(error, 'Could not load API keys.');
+		} finally {
+			keysLoading = false;
+		}
+	}
+
+	async function loadSessions(): Promise<void> {
+		sessionsLoading = true;
+		sessionsError = null;
+		try {
+			const { data, error } = await getApi().api.auth.sessions.get();
+			if (error || !data) {
+				sessionsError = apiErrorMessage(error, 'Could not load sessions.');
+				return;
+			}
+			sessions = [...data.sessions].sort(
+				(a, b) => Number(b.current) - Number(a.current) || b.lastSeenAt.localeCompare(a.lastSeenAt),
+			);
+		} catch (error) {
+			sessionsError = apiErrorMessage(error, 'Could not load sessions.');
+		} finally {
+			sessionsLoading = false;
+		}
+	}
+
+	async function createKey(event: SubmitEvent): Promise<void> {
+		event.preventDefault();
+		creatingKey = true;
+		try {
+			const { data, error } = await getApi().api.keys.post({ name: keyName.trim() || 'API key' });
+			if (error || !data) throw new Error(apiErrorMessage(error, 'Could not create an API key.'));
+			apiKeys = [data.apiKey, ...apiKeys.filter((key) => key.id !== data.apiKey.id)];
+			createdSecret = data.secret;
+			createdSecretLabel = data.apiKey.name;
+			createKeyOpen = false;
+			createdSecretOpen = true;
+			keyName = 'Personal key';
+			toasts.success('API key created', 'Copy the secret now — it is shown only once.');
+		} catch (error) {
+			toasts.error('Could not create API key', apiErrorMessage(error));
+		} finally {
+			creatingKey = false;
+		}
+	}
+
+	async function revokeKey(): Promise<void> {
+		const target = revokeKeyTarget;
+		if (!target) return;
+		revokingKey = true;
+		try {
+			const { error } = await getApi().api.keys({ id: target.id }).delete();
+			if (error) throw new Error(apiErrorMessage(error, 'Could not revoke this key.'));
+			apiKeys = apiKeys.filter((key) => key.id !== target.id);
+			toasts.success('API key revoked', target.name);
+			revokeKeyTarget = null;
+		} catch (error) {
+			toasts.error('Could not revoke API key', apiErrorMessage(error));
+		} finally {
+			revokingKey = false;
+		}
+	}
+
+	async function revokeSession(): Promise<void> {
+		if (!revokeSessionTarget) return;
+		if (revokeSessionTarget.current) {
+			revokeSessionTarget = null;
+			await auth.logout();
+			return;
+		}
+		revokingSession = true;
+		try {
+			const { error } = await getApi().api.auth.sessions({ id: revokeSessionTarget.id }).delete();
+			if (error) throw new Error(apiErrorMessage(error, 'Could not revoke this session.'));
+			sessions = sessions.filter((session) => session.id !== revokeSessionTarget?.id);
+			toasts.success('Session signed out');
+			revokeSessionTarget = null;
+		} catch (error) {
+			toasts.error('Could not revoke session', apiErrorMessage(error));
+		} finally {
+			revokingSession = false;
+		}
+	}
+
+	async function signOutOthers(): Promise<void> {
+		signingOutAll = true;
+		try {
+			const { data, error } = await getApi().api.auth.sessions.delete();
+			if (error || !data)
+				throw new Error(apiErrorMessage(error, 'Could not sign out other sessions.'));
+			sessions = sessions.filter((session) => session.current);
+			signOutAllOpen = false;
+			toasts.success(
+				data.revoked > 0
+					? `${data.revoked} other ${data.revoked === 1 ? 'session' : 'sessions'} signed out`
+					: 'No other sessions were active',
+			);
+		} catch (error) {
+			toasts.error('Could not sign out other sessions', apiErrorMessage(error));
+		} finally {
+			signingOutAll = false;
+		}
+	}
+
+	function sharexTypeLabel(type: SharexType): string {
+		return sharexTypeOptions.find((option) => option.id === type)?.label ?? type;
+	}
+
+	async function generateSharex(): Promise<void> {
+		const type = activeSharexType;
+		const client = activeUploaderClient;
+		const label = uploaderLabel;
+		generatingSharex = true;
+		try {
+			const { data, error } =
+				client === 'xerahs'
+					? await getApi().api.xerahs.post({ type })
+					: await getApi().api.sharex.post({ type });
+			if (error || !data)
+				throw new Error(apiErrorMessage(error, 'Could not generate an uploader config.'));
+			sharexConfigs = {
+				...sharexConfigs,
+				[client]: {
+					...sharexConfigs[client],
+					[data.type]: { config: data.config, prefix: data.apiKeyPrefix },
+				},
+			};
+			await loadKeys();
+			toasts.success(
+				`${label} ${sharexTypeLabel(data.type)} config ready`,
+				`Download the .sxcu and import it into ${label}.`,
+			);
+		} catch (error) {
+			toasts.error('Could not generate uploader config', apiErrorMessage(error));
+		} finally {
+			generatingSharex = false;
+		}
+	}
+
+	async function copySecret(): Promise<void> {
+		if (!createdSecret) return;
+		try {
+			await copyText(createdSecret);
+			toasts.success('Secret copied');
+		} catch {
+			toasts.error('Could not copy secret');
+		}
+	}
+
+	async function copySharex(): Promise<void> {
+		if (!sharexConfig) return;
+		try {
+			await copyText(prettySharex);
+			toasts.success(`${uploaderLabel} config copied`);
+		} catch {
+			toasts.error('Could not copy config');
+		}
+	}
+
+	function downloadSharex(): void {
+		if (!sharexConfig) return;
+		const filename = `kuva-${activeUploaderClient}-${activeSharexType}.sxcu`;
+		downloadTextFile(filename, prettySharex, 'application/json');
+		toasts.success(`Downloading ${filename}`);
+	}
+
+	function deviceFor(userAgent: string | null) {
+		const ua = (userAgent ?? '').toLowerCase();
+		if (/iphone|android|mobile|ipad/.test(ua)) return { icon: Smartphone, label: 'Mobile device' };
+		if (/firefox/.test(ua)) return { icon: Laptop, label: 'Firefox' };
+		if (/edg\//.test(ua)) return { icon: Laptop, label: 'Edge' };
+		if (/chrome|crios/.test(ua)) return { icon: Laptop, label: 'Chrome' };
+		if (/safari/.test(ua)) return { icon: Laptop, label: 'Safari' };
+		return { icon: Monitor, label: 'Unknown browser' };
+	}
+
+	function quotaGb(value: number): string {
+		const gb = value / 1024 ** 3;
+		return Number.isInteger(gb) ? `${gb}` : gb.toFixed(1);
+	}
+</script>
+
+<svelte:head>
+	<title>Settings · {instance.settings.name}</title>
+	<meta
+		name="description"
+		content={`Manage your ${instance.settings.name} account, API keys, sessions, and ShareX/XerahS uploaders.`}
+	/>
+</svelte:head>
+
+<div>
+	<PageHeader
+		eyebrow="Account"
+		title="Settings"
+		description="Your account, access keys, active sessions and desktop uploaders."
+	/>
+
+	<div
+		class="segmented hide-scrollbar mb-6 flex max-w-full overflow-x-auto"
+		role="tablist"
+		aria-label="Settings sections"
+	>
+		{#each tabs as tab, index (tab.id)}
+			{@const Icon = tab.icon}
+			<button
+				bind:this={tabButtons[index]}
+				type="button"
+				role="tab"
+				id={`settings-tab-${tab.id}`}
+				aria-selected={activeTab === tab.id}
+				aria-controls={`settings-panel-${tab.id}`}
+				tabindex={activeTab === tab.id ? 0 : -1}
+				class="segment min-w-max flex-1"
+				data-active={activeTab === tab.id}
+				onclick={() => selectTab(tab.id)}
+				onkeydown={(event) => onTabKeydown(event, index)}
+			>
+				<Icon class="size-3.5" aria-hidden="true" />
+				{tab.label}
+			</button>
+		{/each}
+	</div>
+
+	{#if activeTab === 'overview'}
+		<div
+			id="settings-panel-overview"
+			role="tabpanel"
+			aria-labelledby="settings-tab-overview"
+			tabindex="0"
+			class="page-enter space-y-4"
+		>
+			<div class="card p-5">
+				<div class="flex flex-col gap-4 sm:flex-row sm:items-center">
+					<div
+						class="border-mauve/25 bg-mauve/10 text-mauve grid size-14 shrink-0 place-items-center rounded-2xl border text-lg font-bold"
+						aria-hidden="true"
+					>
+						{auth.user?.username.slice(0, 2).toUpperCase()}
+					</div>
+					<div class="min-w-0 flex-1">
+						<div class="flex flex-wrap items-center gap-2">
+							<h2 class="text-lg font-semibold tracking-[-0.025em]">{auth.user?.username}</h2>
+							<span
+								class="border-mauve/20 bg-mauve/8 text-mauve rounded-full border px-2 py-0.5 text-[9px] font-semibold tracking-wide uppercase"
+							>
+								{auth.user?.role === 'admin' ? 'Administrator' : 'Member'}
+							</span>
+						</div>
+						<p class="text-overlay0 mt-1 text-[11px]">
+							Member since {auth.user ? formatDate(auth.user.createdAt) : '—'}
+						</p>
+					</div>
+					<Button variant="secondary" size="sm" onclick={() => selectTab('sessions')}>
+						<ShieldCheck class="size-3.5" aria-hidden="true" />
+						Manage sessions
+					</Button>
+				</div>
+			</div>
+
+			<div class="grid gap-4 md:grid-cols-2">
+				<div class="card p-5">
+					<div class="mb-4 flex items-center justify-between">
+						<h2 class="text-sm font-semibold">Storage</h2>
+						<span class="text-overlay0 text-[10px]">
+							{gallery.quota ? quotaGb(gallery.quota.quotaBytes) + ' GB plan' : '—'}
+						</span>
+					</div>
+					<QuotaBar quota={gallery.quota} />
+					<div class="mt-4 grid grid-cols-2 gap-2">
+						<div class="border-surface1/35 bg-surface0/30 rounded-lg border p-2.5">
+							<p class="text-overlay0 text-[9px] tracking-wide uppercase">Used</p>
+							<p class="mt-1 text-sm font-semibold tabular-nums">
+								{gallery.quota ? formatBytes(gallery.quota.usedBytes) : '—'}
+							</p>
+						</div>
+						<div class="border-surface1/35 bg-surface0/30 rounded-lg border p-2.5">
+							<p class="text-overlay0 text-[9px] tracking-wide uppercase">Remaining</p>
+							<p class="mt-1 text-sm font-semibold tabular-nums">
+								{gallery.quota
+									? formatBytes(Math.max(0, gallery.quota.quotaBytes - gallery.quota.usedBytes))
+									: '—'}
+							</p>
+						</div>
+					</div>
+				</div>
+
+				<div class="card p-5">
+					<h2 class="text-sm font-semibold">Access</h2>
+					<div class="mt-4 space-y-1">
+						<button
+							type="button"
+							class="hover:bg-surface0/40 flex w-full items-center justify-between rounded-lg px-2 py-2.5 text-left transition-colors"
+							onclick={() => selectTab('keys')}
+						>
+							<span class="text-subtext0 flex items-center gap-2 text-xs">
+								<KeyRound class="text-mauve size-3.5" aria-hidden="true" />
+								API keys
+							</span>
+							<span class="text-overlay0 text-[10px]">{apiKeys.length} active</span>
+						</button>
+						<button
+							type="button"
+							class="hover:bg-surface0/40 flex w-full items-center justify-between rounded-lg px-2 py-2.5 text-left transition-colors"
+							onclick={() => selectTab('sessions')}
+						>
+							<span class="text-subtext0 flex items-center gap-2 text-xs">
+								<Monitor class="text-mauve size-3.5" aria-hidden="true" />
+								Sessions
+							</span>
+							<span class="text-overlay0 text-[10px]">{sessions.length} active</span>
+						</button>
+						<button
+							type="button"
+							class="hover:bg-surface0/40 flex w-full items-center justify-between rounded-lg px-2 py-2.5 text-left transition-colors"
+							onclick={() => selectTab('sharex')}
+						>
+							<span class="text-subtext0 flex items-center gap-2 text-xs">
+								<Zap class="text-mauve size-3.5" aria-hidden="true" />
+								Desktop uploaders
+							</span>
+							<span class="text-overlay0 text-[10px]"
+								>{sharexConfig ? 'Generated' : 'Not generated'}</span
+							>
+						</button>
+					</div>
+					<div class="border-surface1/35 mt-4 border-t pt-3">
+						<Button variant="ghost" size="sm" onclick={() => void auth.logout()}>
+							<LogOut class="size-3.5" aria-hidden="true" />
+							Sign out of {instance.settings.name}
+						</Button>
+					</div>
+				</div>
+			</div>
+
+			<div class="border-surface1/35 bg-mantle/50 rounded-xl border p-4">
+				<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+					<div>
+						<p class="text-xs font-semibold">Server connection</p>
+						<p class="text-overlay0 mt-1 font-mono text-[10px]">{getApiBaseUrl()}</p>
+					</div>
+					<UiButton
+						variant="secondary"
+						size="sm"
+						class="self-start sm:self-auto"
+						href={`${getApiBaseUrl()}/api/docs`}
+						target="_blank"
+						rel="noreferrer"
+					>
+						Open API docs
+					</UiButton>
+				</div>
+			</div>
+		</div>
+	{:else if activeTab === 'keys'}
+		<div
+			id="settings-panel-keys"
+			role="tabpanel"
+			aria-labelledby="settings-tab-keys"
+			tabindex="0"
+			class="page-enter"
+		>
+			<div class="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+				<div>
+					<h2 class="text-sm font-semibold">API keys</h2>
+					<p class="text-subtext0 mt-1 max-w-lg text-[11px] leading-5">
+						Use a key with the <code class="bg-surface0 rounded px-1 font-mono text-[10px]"
+							>X-API-Key</code
+						>
+						header for ShareX, XerahS, scripts and integrations. Keys are shown only once.
+					</p>
+				</div>
+				<Button size="sm" onclick={() => (createKeyOpen = true)}>
+					<Plus class="size-3.5" aria-hidden="true" />
+					New API key
+				</Button>
+			</div>
+
+			<div class="card overflow-hidden">
+				{#if keysLoading}
+					<div class="divide-surface1/30 divide-y">
+						{#each Array(3) as _, index (index)}
+							<div class="flex items-center gap-4 p-4">
+								<div class="skeleton size-9 rounded-lg"></div>
+								<div class="flex-1 space-y-2">
+									<div class="skeleton h-3 w-32 rounded"></div>
+									<div class="skeleton h-2.5 w-48 rounded"></div>
+								</div>
+							</div>
+						{/each}
+					</div>
+				{:else if keysError}
+					<div class="p-6 text-center">
+						<p class="text-subtext0 text-xs">{keysError}</p>
+						<Button variant="secondary" size="sm" class="mt-3" onclick={() => void loadKeys()}>
+							Try again
+						</Button>
+					</div>
+				{:else if apiKeys.length === 0}
+					<div class="flex flex-col items-center px-6 py-14 text-center">
+						<div
+							class="border-surface1/50 bg-surface0/50 text-mauve mb-4 grid size-11 place-items-center rounded-xl border"
+						>
+							<KeyRound class="size-5" aria-hidden="true" />
+						</div>
+						<p class="text-sm font-semibold">No API keys yet</p>
+						<p class="text-subtext0 mt-1 max-w-xs text-[11px] leading-5">
+							Create one for ShareX or XerahS, or generate a prefilled uploader config in one click.
+						</p>
+						<Button variant="secondary" size="sm" class="mt-4" onclick={() => selectTab('sharex')}>
+							Set up uploaders instead
+						</Button>
+					</div>
+				{:else}
+					<ul class="divide-surface1/30 divide-y">
+						{#each apiKeys as key (key.id)}
+							<li class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
+								<div
+									class="border-surface1/45 bg-surface0/45 text-mauve grid size-9 shrink-0 place-items-center rounded-lg border"
+								>
+									<KeyRound class="size-4" aria-hidden="true" />
+								</div>
+								<div class="min-w-0 flex-1">
+									<div class="flex flex-wrap items-center gap-2">
+										<p class="text-text text-xs font-semibold">{key.name}</p>
+										{#if key.name === 'ShareX'}
+											<span
+												class="border-mauve/20 bg-mauve/8 text-mauve rounded border px-1.5 py-0.5 text-[8px] font-semibold tracking-wide uppercase"
+											>
+												ShareX
+											</span>
+										{/if}
+									</div>
+									<div
+										class="text-overlay0 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px]"
+									>
+										<code class="text-subtext0 font-mono text-[10px]">{key.prefix}••••••••</code>
+										<span>Created {relativeTime(key.createdAt)}</span>
+										<span
+											>{key.lastUsedAt
+												? `Last used ${relativeTime(key.lastUsedAt)}`
+												: 'Never used'}</span
+										>
+									</div>
+								</div>
+								<Button
+									variant="danger"
+									size="sm"
+									class="self-start sm:self-auto"
+									onclick={() => (revokeKeyTarget = key)}
+								>
+									<Trash2 class="size-3.5" aria-hidden="true" />
+									Revoke
+								</Button>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			</div>
+			<p class="text-overlay0 mt-3 text-[10px]">
+				You can have up to 25 active keys. Revoking is immediate and cannot be undone.
+			</p>
+		</div>
+	{:else if activeTab === 'sessions'}
+		<div
+			id="settings-panel-sessions"
+			role="tabpanel"
+			aria-labelledby="settings-tab-sessions"
+			tabindex="0"
+			class="page-enter"
+		>
+			<div class="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+				<div>
+					<h2 class="text-sm font-semibold">Active sessions</h2>
+					<p class="text-subtext0 mt-1 text-[11px] leading-5">
+						Every browser signed into your account. Revoke anything you do not recognize.
+					</p>
+				</div>
+				{#if currentSessions.length > 0}
+					<Button variant="secondary" size="sm" onclick={() => (signOutAllOpen = true)}>
+						<LogOut class="size-3.5" aria-hidden="true" />
+						Sign out others
+					</Button>
+				{/if}
+			</div>
+
+			<div class="card overflow-hidden">
+				{#if sessionsLoading}
+					<div class="divide-surface1/30 divide-y">
+						{#each Array(2) as _, index (index)}
+							<div class="flex items-center gap-4 p-4">
+								<div class="skeleton size-9 rounded-lg"></div>
+								<div class="flex-1 space-y-2">
+									<div class="skeleton h-3 w-40 rounded"></div>
+									<div class="skeleton h-2.5 w-56 rounded"></div>
+								</div>
+							</div>
+						{/each}
+					</div>
+				{:else if sessionsError}
+					<div class="p-6 text-center">
+						<p class="text-subtext0 text-xs">{sessionsError}</p>
+						<Button variant="secondary" size="sm" class="mt-3" onclick={() => void loadSessions()}>
+							Try again
+						</Button>
+					</div>
+				{:else if sessions.length === 0}
+					<div class="text-overlay0 p-8 text-center text-xs">No active sessions found.</div>
+				{:else}
+					<ul class="divide-surface1/30 divide-y">
+						{#each sessions as session (session.id)}
+							{@const device = deviceFor(session.userAgent)}
+							{@const DeviceIcon = device.icon}
+							<li class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
+								<div
+									class={cn(
+										'grid size-9 shrink-0 place-items-center rounded-lg border',
+										session.current
+											? 'border-mauve/20 bg-mauve/8 text-mauve'
+											: 'border-surface1/45 bg-surface0/45 text-subtext0',
+									)}
+								>
+									<DeviceIcon class="size-4" aria-hidden="true" />
+								</div>
+								<div class="min-w-0 flex-1">
+									<div class="flex flex-wrap items-center gap-2">
+										<p class="text-text text-xs font-semibold">{device.label}</p>
+										{#if session.current}
+											<span
+												class="border-green/20 bg-green/8 text-green inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[8px] font-semibold tracking-wide uppercase"
+											>
+												<span class="bg-green size-1 rounded-full"></span>
+												This device
+											</span>
+										{/if}
+									</div>
+									<div
+										class="text-overlay0 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px]"
+									>
+										<span class="truncate">{session.userAgent ?? 'Unknown browser'}</span>
+										{#if session.ip}<span>{session.ip}</span>{/if}
+										<span>Active {relativeTime(session.lastSeenAt)}</span>
+										<span>Expires {formatDate(session.expiresAt)}</span>
+									</div>
+								</div>
+								<Button
+									variant={session.current ? 'secondary' : 'danger'}
+									size="sm"
+									class="self-start sm:self-auto"
+									onclick={() => (revokeSessionTarget = session)}
+								>
+									{session.current ? 'Sign out' : 'Revoke'}
+								</Button>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			</div>
+			<p class="text-overlay0 mt-3 text-[10px]">
+				Changing your password or disabling an account signs out every session immediately.
+			</p>
+		</div>
+	{:else}
+		<div
+			id="settings-panel-sharex"
+			role="tabpanel"
+			aria-labelledby="settings-tab-sharex"
+			tabindex="0"
+			class="page-enter space-y-4"
+		>
+			<div class="hero-panel relative p-5 sm:p-6">
+				<div
+					class="bg-mauve/10 pointer-events-none absolute -top-20 -right-10 size-56 rounded-full blur-3xl"
+				></div>
+				<div class="relative">
+					<div class="flex items-center gap-2">
+						<span
+							class="border-mauve/20 bg-mauve/10 text-mauve grid size-9 place-items-center rounded-xl border"
+						>
+							<Zap class="size-4" aria-hidden="true" />
+						</span>
+						<div>
+							<h2 class="text-base font-semibold tracking-[-0.02em]">ShareX & XerahS</h2>
+							<p class="text-overlay0 text-[10px]">
+								One-click uploads to {instance.settings.name}
+							</p>
+						</div>
+					</div>
+					<p class="text-subtext0 mt-4 max-w-xl text-[12px] leading-6">
+						Each destination gets its own ready-to-import .sxcu with your server URL and a dedicated
+						API key already filled in. ShareX runs on Windows; XerahS runs on Windows, macOS and
+						Linux. Pick an app and a type, generate the file, then import it.
+					</p>
+
+					<div
+						class="mt-4 grid grid-cols-2 gap-1.5 rounded-xl border border-white/[0.055] bg-white/[0.018] p-1"
+						role="group"
+						aria-label="Uploader app"
+					>
+						{#each uploaderClients as client (client.id)}
+							<Button
+								variant={activeUploaderClient === client.id ? 'secondary' : 'ghost'}
+								size="sm"
+								class="h-auto flex-col items-start gap-0.5 px-2.5 py-2 text-left"
+								onclick={() => (activeUploaderClient = client.id)}
+							>
+								<span class="text-[11px] font-medium">{client.label}</span>
+								<span class="text-overlay0 text-[8.5px] font-normal">{client.hint}</span>
+							</Button>
+						{/each}
+					</div>
+
+					<div
+						class="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-5"
+						role="group"
+						aria-label="Uploader destination types"
+					>
+						{#each sharexTypeOptions as option (option.id)}
+							<Button
+								variant={activeSharexType === option.id ? 'secondary' : 'ghost'}
+								size="sm"
+								class="h-auto flex-col items-start gap-0.5 px-2.5 py-2 text-left"
+								onclick={() => (activeSharexType = option.id)}
+							>
+								<span class="flex items-center gap-1 text-[11px] font-medium">
+									{option.label}
+									{#if currentSharexConfigs[option.id]}
+										<Check class="text-green size-2.5" aria-hidden="true" />
+									{/if}
+								</span>
+								<span class="text-overlay0 text-[8.5px] font-normal">{option.hint}</span>
+							</Button>
+						{/each}
+					</div>
+
+					<div class="mt-4 flex flex-wrap gap-2">
+						<Button onclick={generateSharex} loading={generatingSharex}>
+							<KeyRound class="size-4" aria-hidden="true" />
+							{sharexConfig
+								? `Regenerate ${sharexTypeLabel(activeSharexType)}`
+								: `Generate ${sharexTypeLabel(activeSharexType)} config`}
+						</Button>
+						{#if sharexConfig}
+							<Button variant="secondary" onclick={copySharex}>
+								<Copy class="size-4" aria-hidden="true" />
+								Copy config
+							</Button>
+							<Button variant="secondary" onclick={downloadSharex}>
+								<Download class="size-4" aria-hidden="true" />
+								Download .sxcu
+							</Button>
+						{/if}
+					</div>
+					<p class="text-overlay0 mt-3 text-[9.5px] leading-5">
+						Each config creates a separate API key. Regenerating a type rotates that key; revoke old
+						keys from the API keys tab.
+					</p>
+				</div>
+			</div>
+
+			{#if sharexConfig}
+				<div class="border-yellow/20 bg-yellow/[0.045] rounded-xl border p-3.5" role="status">
+					<div class="flex gap-2.5">
+						<AlertTriangle class="text-yellow mt-0.5 size-4 shrink-0" aria-hidden="true" />
+						<div>
+							<p class="text-yellow text-[11px] font-semibold">
+								This config contains a secret API key
+							</p>
+							<p class="text-subtext0 mt-0.5 text-[10px] leading-5">
+								Treat the downloaded file like a password. Anyone with it can upload to your
+								account. It creates a key with prefix <code class="text-yellow/90 font-mono"
+									>{sharexPrefix}</code
+								>. Revoke it from API keys if it leaks.
+							</p>
+						</div>
+					</div>
+				</div>
+
+				<div class="card overflow-hidden">
+					<div class="border-surface1/35 flex items-center justify-between border-b px-4 py-2.5">
+						<span class="text-overlay0 font-mono text-[10px]"
+							>kuva-{activeUploaderClient}-{activeSharexType}.sxcu</span
+						>
+						<span class="text-green flex items-center gap-1 text-[9px]">
+							<Check class="size-3" aria-hidden="true" />
+							Ready to import
+						</span>
+					</div>
+					<pre
+						class="text-subtext0 overflow-x-auto p-4 font-mono text-[10.5px] leading-6">{maskedSharex}</pre>
+					<div class="border-surface1/35 border-t px-4 py-2.5">
+						<p class="text-overlay0 text-[9px]">
+							The key is masked here but included when you copy or download.
+						</p>
+					</div>
+				</div>
+			{:else}
+				<div class="card p-5">
+					<h3 class="text-xs font-semibold">How it works</h3>
+					<ol class="mt-4 space-y-4">
+						{#each [{ title: 'Generate a config', text: 'Kuva creates a dedicated API key and embeds it in the uploader.' }, { title: 'Download the .sxcu', text: 'The file is a ShareX custom uploader, supported by ShareX and XerahS, with URL and deletion URL templates — plus thumbnails for images.' }, { title: 'Double-click to import', text: 'Open the file with ShareX or XerahS. Take a screenshot as usual — the link is already on your clipboard.' }] as step, index (step.title)}
+							<li class="flex gap-3">
+								<span
+									class="border-mauve/25 bg-mauve/10 text-mauve grid size-6 shrink-0 place-items-center rounded-full border text-[10px] font-bold"
+								>
+									{index + 1}
+								</span>
+								<div>
+									<p class="text-text text-[12px] font-medium">{step.title}</p>
+									<p class="text-subtext0 mt-0.5 text-[10.5px] leading-5">{step.text}</p>
+								</div>
+							</li>
+						{/each}
+					</ol>
+				</div>
+			{/if}
+
+			<div class="border-surface1/35 bg-mantle/50 rounded-xl border p-4">
+				<div class="flex items-start gap-2.5">
+					<ShieldCheck class="text-mauve mt-0.5 size-4 shrink-0" aria-hidden="true" />
+					<p class="text-overlay0 text-[10px] leading-5">
+						ShareX and XerahS uploads are tagged separately from browser and API uploads, so you can
+						tell where a capture came from. Every file still counts toward your storage quota and is
+						deleted through the same endpoints.
+					</p>
+				</div>
+			</div>
+		</div>
+	{/if}
+</div>
+
+<Sheet
+	open={createKeyOpen}
+	title="Create an API key"
+	description="Give it a name so you can recognize it later."
+	onclose={() => (createKeyOpen = false)}
+>
+	<form class="flex min-h-0 flex-1 flex-col" onsubmit={createKey}>
+		<div class="sheet-body space-y-4">
+			<div class="space-y-1.5">
+				<Label for="key-name">Key name</Label>
+				<Input
+					id="key-name"
+					bind:value={keyName}
+					maxlength={64}
+					placeholder="e.g. CI deploy"
+					data-autofocus
+				/>
+			</div>
+			<div class="rounded-xl border border-white/[0.055] bg-white/[0.018] p-3.5">
+				<p class="text-subtext0 text-[10.5px] leading-5">
+					Use the secret with the <code class="text-mauve font-mono">X-API-Key</code> header. It can upload,
+					list and delete content as your account.
+				</p>
+			</div>
+		</div>
+		<div class="sheet-foot">
+			<Button
+				type="button"
+				variant="ghost"
+				onclick={() => (createKeyOpen = false)}
+				disabled={creatingKey}>Cancel</Button
+			>
+			<Button type="submit" loading={creatingKey}>Create key</Button>
+		</div>
+	</form>
+</Sheet>
+
+<Sheet
+	open={createdSecretOpen}
+	title="Copy your API key"
+	description={`${createdSecretLabel} was created. This is the only time the secret is shown.`}
+	onclose={() => (createdSecretOpen = false)}
+>
+	<div class="flex min-h-0 flex-1 flex-col">
+		<div class="sheet-body space-y-4">
+			<div class="border-mauve/15 rounded-2xl border bg-[#0a0a0d] p-4">
+				<div class="mb-3 flex items-center gap-2">
+					<span class="bg-mauve/[0.08] text-mauve grid size-7 place-items-center rounded-lg">
+						<KeyRound class="size-3.5" aria-hidden="true" />
+					</span>
+					<span class="text-overlay0 text-[9px] font-semibold tracking-[0.12em] uppercase">
+						Secret key
+					</span>
+				</div>
+				<code class="text-mauve block font-mono text-[11px] leading-6 break-all"
+					>{createdSecret}</code
+				>
+			</div>
+			<div
+				class="border-yellow/15 bg-yellow/[0.045] text-subtext0 rounded-xl border p-3.5 text-[10px] leading-5"
+			>
+				Store this in a password manager. If you lose it, revoke the key and create another.
+			</div>
+		</div>
+		<div class="sheet-foot">
+			<Button variant="secondary" onclick={copySecret}>
+				<Copy class="size-3.5" aria-hidden="true" />
+				Copy secret
+			</Button>
+			<Button onclick={() => (createdSecretOpen = false)}>Done</Button>
+		</div>
+	</div>
+</Sheet>
+
+<ConfirmDialog
+	open={revokeKeyTarget !== null}
+	title="Revoke this API key?"
+	description={revokeKeyTarget
+		? `${revokeKeyTarget.name} (${revokeKeyTarget.prefix}…) will stop working immediately. Any ShareX, XerahS or script using it will fail.`
+		: ''}
+	confirmLabel="Revoke key"
+	loading={revokingKey}
+	onconfirm={revokeKey}
+	onclose={() => (revokeKeyTarget = null)}
+/>
+
+<ConfirmDialog
+	open={revokeSessionTarget !== null}
+	title={revokeSessionTarget?.current ? 'Sign out of this device?' : 'Revoke this session?'}
+	description={revokeSessionTarget?.current
+		? 'You will be returned to the sign-in page. Other sessions stay active.'
+		: 'That browser will be signed out immediately. You can sign in again with your password.'}
+	confirmLabel={revokeSessionTarget?.current ? 'Sign out' : 'Revoke session'}
+	loading={revokingSession}
+	onconfirm={revokeSession}
+	onclose={() => (revokeSessionTarget = null)}
+/>
+
+<ConfirmDialog
+	open={signOutAllOpen}
+	title="Sign out every other session?"
+	description="Every browser except this one will be signed out immediately. They will need your password to get back in."
+	confirmLabel="Sign out others"
+	loading={signingOutAll}
+	onconfirm={signOutOthers}
+	onclose={() => (signOutAllOpen = false)}
+/>

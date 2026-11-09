@@ -1,0 +1,20 @@
+/** Kuva's public share palette, applied to the docviewkit custom element. */
+export const PUBLIC_DOC_VIEWER_COLORS: Record<string, string> = {
+	'--dv-background': '#0f0f11',
+	'--dv-surface': '#141417',
+	'--dv-surface-muted': '#09090b',
+	'--dv-text': '#f5f5f7',
+	'--dv-text-muted': '#a1a1aa',
+	'--dv-border': 'rgba(255, 255, 255, 0.065)',
+	'--dv-accent': '#c9b8ff',
+	'--dv-accent-contrast': '#09090b',
+	'--dv-hover': 'rgba(201, 184, 255, 0.1)',
+	'--dv-selection': 'rgba(201, 184, 255, 0.22)',
+	'--dv-focus': 'rgba(201, 184, 255, 0.65)',
+	'--dv-warning': '#f6d488',
+	'--dv-document-background': '#09090b',
+	'--dv-object-hover': 'rgba(201, 184, 255, 0.12)',
+	'--dv-object-hover-border': 'rgba(201, 184, 255, 0.55)',
+	'--dv-page-shadow': '0 18px 60px rgba(0, 0, 0, 0.38)',
+	'--dv-radius': '14px',
+};

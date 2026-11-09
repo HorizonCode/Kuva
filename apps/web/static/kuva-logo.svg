@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="106 106 300 300" width="512" height="512">
+  <defs>
+    <linearGradient id="kuva-orbit-gradient" gradientUnits="userSpaceOnUse" x1="119" y1="119" x2="393" y2="393">
+      <stop offset="0" stop-color="#d9ceff"/>
+      <stop offset="1" stop-color="#a48bfa"/>
+    </linearGradient>
+    <mask id="kuva-orbit-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect width="512" height="512" fill="#fff"/>
+      <circle cx="342" cy="170" r="42" fill="#000"/>
+    </mask>
+  </defs>
+  <circle cx="256" cy="256" r="122" fill="none" stroke="url(#kuva-orbit-gradient)" stroke-width="30" mask="url(#kuva-orbit-mask)"/>
+  <circle cx="256" cy="256" r="50" fill="url(#kuva-orbit-gradient)"/>
+  <circle cx="342" cy="170" r="30" fill="#ffffff"/>
+</svg>

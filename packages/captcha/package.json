@@ -1,0 +1,40 @@
+{
+	"name": "@kuva/captcha",
+	"version": "1.0.0",
+	"private": true,
+	"type": "module",
+	"exports": {
+		".": {
+			"types": "./src/index.ts",
+			"default": "./src/index.ts"
+		},
+		"./server": {
+			"types": "./src/server.ts",
+			"default": "./src/server.ts"
+		},
+		"./browser": {
+			"types": "./src/browser.ts",
+			"default": "./src/browser.ts"
+		},
+		"./CaptchaBox.svelte": {
+			"types": "./src/CaptchaBox.svelte",
+			"default": "./src/CaptchaBox.svelte"
+		}
+	},
+	"scripts": {
+		"check": "tsc --noEmit && svelte-check --tsconfig ./tsconfig.json",
+		"test": "bun test"
+	},
+	"devDependencies": {
+		"svelte": "^5.57.3",
+		"svelte-check": "^4.7.8"
+	},
+	"peerDependencies": {
+		"svelte": "^5.0.0"
+	},
+	"peerDependenciesMeta": {
+		"svelte": {
+			"optional": true
+		}
+	}
+}

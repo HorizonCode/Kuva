@@ -1,0 +1,36 @@
+name: kuva-dev
+
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-kuva}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kuva}
+      POSTGRES_DB: ${POSTGRES_DB:-kuva}
+    ports:
+      - '${POSTGRES_PORT:-5432}:5432'
+    volumes:
+      - kuva-dev-postgres:/var/lib/postgresql/data
+      - ./docker/init-test-db.sql:/docker-entrypoint-initdb.d/10-kuva-test-db.sql:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+  dragonfly:
+    image: docker.dragonflydb.io/dragonflydb/dragonfly
+    restart: unless-stopped
+    ulimits:
+      memlock: -1
+    command: ['--dir', '/data', '--dbfilename', 'dump']
+    ports:
+      - '${DRAGONFLY_PORT:-6379}:6379'
+    volumes:
+      - kuva-dev-dragonfly:/data
+
+volumes:
+  kuva-dev-postgres:
+  kuva-dev-dragonfly:

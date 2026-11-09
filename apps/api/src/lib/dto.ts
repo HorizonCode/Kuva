@@ -1,0 +1,161 @@
+import type {
+	AdminActivityDTO,
+	AdminUserDTO,
+	ApiKeyDTO,
+	SessionDTO,
+	SystemStats,
+	UploadDTO,
+	UserDTO,
+} from '@kuva/shared';
+import type { ApiKeyRow, SessionRow, UploadRow, UserRow } from '@kuva/lib';
+
+function iso(value: Date | string): string {
+	return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function isoOrNull(value: Date | string | null): string | null {
+	return value === null ? null : iso(value);
+}
+
+export function toUserDTO(row: UserRow): UserDTO {
+	return {
+		id: row.id,
+		username: row.username,
+		role: row.role,
+		quotaBytes: Number(row.quotaBytes),
+		storageUsedBytes: Number(row.storageUsedBytes),
+		disabled: row.disabled,
+		createdAt: iso(row.createdAt),
+	};
+}
+
+export function toAdminUserDTO(
+	row: UserRow,
+	uploadCount = 0,
+	lastUploadAt: Date | string | null = null,
+): AdminUserDTO {
+	return {
+		...toUserDTO(row),
+		uploadCount: Number(uploadCount),
+		lastUploadAt: isoOrNull(lastUploadAt),
+	};
+}
+
+type AdminActivityRow = Pick<
+	UploadRow,
+	| 'id'
+	| 'shortId'
+	| 'userId'
+	| 'kind'
+	| 'name'
+	| 'originalName'
+	| 'mimeType'
+	| 'sizeBytes'
+	| 'views'
+	| 'status'
+	| 'source'
+	| 'createdAt'
+> & { username: string };
+
+export function toAdminActivityDTO(row: AdminActivityRow): AdminActivityDTO {
+	return {
+		id: row.id,
+		shortId: row.shortId,
+		userId: row.userId,
+		username: row.username,
+		kind: row.kind,
+		name: row.name,
+		originalName: row.originalName,
+		mimeType: row.mimeType,
+		sizeBytes: Number(row.sizeBytes),
+		views: Number(row.views),
+		status: row.status,
+		source: row.source,
+		createdAt: iso(row.createdAt),
+	};
+}
+
+export function toUploadDTO(row: UploadRow, baseUrl: string): UploadDTO {
+	const prefix =
+		row.kind === 'image' ? 'i' : row.kind === 'file' ? 'f' : row.kind === 'text' ? 'p' : 's';
+	const publicUrl =
+		row.kind === 'link' ? `${baseUrl}/s/${row.shortId}` : `${baseUrl}/${prefix}/${row.shortId}`;
+	const pageUrl = row.kind === 'link' ? `${baseUrl}/l/${row.shortId}` : publicUrl;
+	const passwordProtected = row.passwordHash !== null;
+	const rawUrl =
+		row.kind === 'link'
+			? passwordProtected
+				? pageUrl
+				: (row.targetUrl ?? '')
+			: `${baseUrl}/${prefix}/${row.shortId}/raw`;
+
+	return {
+		id: row.id,
+		shortId: row.shortId,
+		kind: row.kind,
+		name: row.name,
+		originalName: row.originalName,
+		mimeType: row.mimeType,
+		extension: row.extension,
+		sizeBytes: Number(row.sizeBytes),
+		width: row.width,
+		height: row.height,
+		thumbWidth: row.thumbWidth,
+		thumbHeight: row.thumbHeight,
+		textPreview: passwordProtected ? null : row.textContent ? row.textContent.slice(0, 280) : null,
+		targetUrl: passwordProtected ? null : row.targetUrl,
+		views: Number(row.views),
+		status: row.status,
+		source: row.source,
+		passwordProtected,
+		deleteOnRead: row.deleteOnRead,
+		expiresAt: isoOrNull(row.expiresAt),
+		url: publicUrl,
+		rawUrl,
+		pageUrl,
+		downloadUrl: row.kind === 'link' ? null : `${baseUrl}/${prefix}/${row.shortId}/raw`,
+		thumbnailUrl:
+			row.kind === 'image' && !passwordProtected && !row.deleteOnRead
+				? `${baseUrl}/t/${row.shortId}`
+				: null,
+		createdAt: iso(row.createdAt),
+		updatedAt: iso(row.updatedAt),
+	};
+}
+
+export function toApiKeyDTO(row: ApiKeyRow): ApiKeyDTO {
+	return {
+		id: row.id,
+		name: row.name,
+		prefix: row.prefix,
+		createdAt: iso(row.createdAt),
+		lastUsedAt: isoOrNull(row.lastUsedAt),
+	};
+}
+
+export function toSessionDTO(row: SessionRow, currentSessionId: string): SessionDTO {
+	return {
+		id: row.id,
+		createdAt: iso(row.createdAt),
+		lastSeenAt: iso(row.lastSeenAt),
+		expiresAt: iso(row.expiresAt),
+		userAgent: row.userAgent,
+		ip: row.ip,
+		current: row.id === currentSessionId,
+	};
+}
+
+export function toSystemStats(
+	totalUploads: number,
+	totalStorageBytes: number,
+	totalUsers: number,
+	activeConnections: number,
+): SystemStats {
+	return {
+		totalUploads,
+		totalStorageBytes,
+		totalUsers,
+		activeConnections,
+		generatedAt: new Date().toISOString(),
+	};
+}

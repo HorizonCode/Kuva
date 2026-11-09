@@ -1,0 +1,259 @@
+# Self-hosting Kuva
+
+This is the long-form deployment guide: requirements, the guided installer, the manual Docker setup, configuration, TLS, backups and common failures. For the short version, see the [README](../README.md#quick-start).
+
+## Requirements
+
+- Docker + Docker Compose for the recommended install.
+- `curl`, `git` and Node.js 20.17+ (with npm) for the guided installer.
+- Bun 1.4+, PostgreSQL 17 and DragonflyDB for local development without Docker.
+- A reverse proxy with TLS for any public deployment (WebSocket support required).
+
+---
+
+## Guided install
+
+The installer is a Node.js application using Inquirer for prompts. `install.sh` is a small curl-friendly bootstrap that downloads or finds the source, installs the installer's prompt dependency, and hands off to the Node flow. It walks through nine numbered steps: prerequisites, settings, a review, source download, `.env` generation, validation, image build, startup and health verification.
+
+From a checkout of the repository on a machine with Docker, Docker Compose v2, `git`, `curl`, Node.js 20.17+ and npm:
+
+```bash
+./install.sh
+```
+
+The installer offers to use the checkout it is running from. Press Enter to accept that directory, port `3001` and `http://localhost:3001`.
+
+The one-line bootstrap works without a checkout. Replace `OWNER` with the repository owner:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/OWNER/kuva/main/install.sh | KUVA_REPO=OWNER/kuva bash
+```
+
+When the script is piped, the bootstrap reopens the terminal so the Inquirer prompts still work. For an unattended remote install:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/OWNER/kuva/main/install.sh | \
+  KUVA_REPO=OWNER/kuva bash -s -- --yes --url https://kuva.example.com
+```
+
+The installer stops with an explanation if a step fails and never overwrites an existing `.env`. If an earlier run stopped after cloning, re-running with the same directory and repository continues from that checkout.
+
+For unattended installs, pass `--yes` and supply the settings as flags or environment variables:
+
+```bash
+./install.sh --yes --url https://kuva.example.com
+```
+
+| Option             | Environment       | Description                                                         |
+| ------------------ | ----------------- | ------------------------------------------------------------------- |
+| `--dir PATH`       | `KUVA_DIR`        | Install directory (default `$HOME/kuva`).                           |
+| `--repo URL`       | `KUVA_REPO`       | Git clone URL or GitHub `owner/repo`. Required for remote installs. |
+| `--branch NAME`    | `KUVA_BRANCH`     | Branch or tag to install (default `main`).                          |
+| `--port PORT`      | `KUVA_PORT`       | Public port for the Caddy proxy (default `3001`).                   |
+| `--url URL`        | `KUVA_URL`        | Public HTTP(S) origin used for links and Open Graph tags.           |
+| `--timeout SECS`   | `KUVA_TIMEOUT`    | Seconds to wait for a healthy install (default `300`).              |
+| `--source-dir DIR` | `KUVA_SOURCE_DIR` | Use an existing checkout instead of cloning.                        |
+| `--no-start`       | —                 | Write `.env` without building or starting containers.               |
+| `-y`, `--yes`      | —                 | Unattended mode; never prompt.                                      |
+| `--interactive`    | —                 | Force prompts even when stdout is redirected.                       |
+| `-h`, `--help`     | —                 | Show every option.                                                  |
+
+`KUVA_REPO_URL` is also accepted as a full clone URL and overrides `KUVA_REPO`. Running `./install.sh` from an existing checkout configures that checkout; `KUVA_SOURCE_DIR=/path` selects one explicitly. The bootstrap installs `@inquirer/prompts` into `scripts/installer/node_modules` on first use. The generated `.env` is mode 600, contains a generated database password and session secret, and is never printed.
+
+## Quick start with Docker
+
+```bash
+# From the repository root
+cp .env.example .env
+# Set a strong POSTGRES_PASSWORD and SESSION_SECRET in .env:
+#   openssl rand -base64 48
+$EDITOR .env
+
+docker compose up -d --build
+```
+
+Open **http://localhost:3001**. The first page redirects to first-run setup; create the administrator account. The API's OpenAPI docs are at **http://localhost:3001/api/docs**.
+
+What the compose stack does:
+
+- `postgres` — PostgreSQL 17, healthy-gated, **not published to the host**, named volume `kuva-postgres`.
+- `dragonfly` — DragonflyDB for hashed, expiring invitation codes, named volume `kuva-dragonfly`.
+- `api` — migrations on boot, non-root Bun process, uploads on named volume `kuva-uploads`, health check `/api/health`; internal port `3001` only.
+- `cleanup` — separate non-root Bun worker that deletes expired uploads, files and quota usage on a schedule.
+- `web` — SvelteKit built with `svelte-adapter-bun`, health check `/healthz`; internal port `3000` only.
+- `caddy` — the only published service. It listens on `APP_PORT` (default `3001`), routes `/api`, `/t`, `/s`, `/og-card.png` and raw `.../raw` requests to the API, and share pages (`/i`, `/f`, `/p`, `/l`) plus everything else to the web app.
+
+Stop with `docker compose down`. This keeps all volumes. To remove everything (including images, database and outstanding invitations), use `docker compose down -v` — only when you mean it.
+
+### One public origin
+
+The bundled Caddy proxy publishes one port. The web app, API, image links and WebSocket all share it:
+
+```dotenv
+BASE_URL=http://localhost:3001          # fallback app/API/image origin
+WEB_ORIGIN=http://localhost:3001        # fallback CORS + WebSocket origin
+PUBLIC_API_URL=                         # empty = current origin
+APP_PORT=3001                           # the one published compose port
+```
+
+For a real domain, terminate TLS in front of the stack and set `BASE_URL` to the public HTTPS origin. You can also set the public origin during first-run setup or later in **Admin → Instance → Network**; that stored value overrides `BASE_URL`/`WEB_ORIGIN` at runtime. Kuva's image links and Open Graph tags use the effective public origin. The API and web app should not be exposed on separate public origins.
+
+### Updating
+
+```bash
+git pull
+docker compose up -d --build
+```
+
+Migrations run automatically inside the API container. The API image includes the generated Drizzle migration journal and SQL.
+
+---
+
+## Configuration
+
+All variables are documented in [`.env.example`](../.env.example). The important ones:
+
+| Variable                                      | Default                    | Purpose                                                                                                     |
+| --------------------------------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `BASE_URL`                                    | `http://localhost:3001`    | Fallback public app/API/image origin until one is set in Admin → Instance → Network.                        |
+| `WEB_ORIGIN`                                  | `http://localhost:3001`    | Fallback credentialed CORS + WebSocket origin. The stored public URL overrides both.                        |
+| `PUBLIC_API_URL`                              | empty                      | API base URL read by the web app. Empty means same-origin; proxy routes API paths.                          |
+| `INTERNAL_API_URL`                            | `http://api:3001`          | Server-side API origin used by SvelteKit share page loads and the unlock action. Dev sets it automatically. |
+| `APP_PORT`                                    | `3001`                     | The single published port for the bundled Caddy proxy.                                                      |
+| `DATABASE_URL`                                | —                          | PostgreSQL URL for the API. Required.                                                                       |
+| `TEST_DATABASE_URL`                           | —                          | Separate database for `bun test`.                                                                           |
+| `REDIS_URL`                                   | `redis://localhost:6379`   | DragonflyDB URL for invitation codes. Compose uses `redis://dragonfly:6379`.                                |
+| `DRAGONFLY_PORT` / `TEST_REDIS_URL`           | `6379` / DB `15`           | Dev container port and the isolated Redis database used by tests.                                           |
+| `SESSION_SECRET`                              | —                          | Signs session/key hashes. Required in production; use `openssl rand -base64 48`.                            |
+| `STORAGE_PATH`                                | `./data/uploads`           | Original and thumbnail directory. Compose overrides to `/data/uploads`.                                     |
+| `MAX_FILE_SIZE`                               | `26214400` (25 MiB)        | Per-file upload limit. Keep proxy body limits at least as large.                                            |
+| `ALLOWED_TYPES`                               | PNG, JPEG, GIF, WebP, AVIF | MIME allowlist; magic bytes are independently verified.                                                     |
+| `STRIP_METADATA`                              | `true`                     | Re-encodes non-animated images to remove EXIF/GPS.                                                          |
+| `DEFAULT_QUOTA_BYTES`                         | `5368709120` (5 GiB)       | Quota assigned to new users.                                                                                |
+| `SESSION_TTL_DAYS`                            | `30`                       | Session lifetime.                                                                                           |
+| `UPLOAD_RATE_LIMIT` / `UPLOAD_RATE_WINDOW_MS` | `30` / `60000`             | Per-user upload limit.                                                                                      |
+| `LOGIN_RATE_LIMIT`                            | `10`                       | Failed sign-ins per IP+username per five minutes.                                                           |
+| `INVITATION_RATE_LIMIT`                       | `10`                       | Invitation-code checks per IP per five minutes.                                                             |
+| `EXPIRED_CLEANUP_INTERVAL_MS`                 | `60000`                    | How often the cleanup worker sweeps expired uploads.                                                        |
+| `EXPIRED_CLEANUP_BATCH_SIZE`                  | `100`                      | Expired uploads removed per database batch (1–1000).                                                        |
+| `INSTANCE_ID`                                 | random                     | Stable unique id per API replica for NOTIFY de-duplication.                                                 |
+| `NOTIFY_CHANNEL`                              | `kuva_events`              | PostgreSQL channel for cross-instance realtime.                                                             |
+
+`NODE_ENV=production` makes `SESSION_SECRET` mandatory and prevents the development fallback. Cookies become `Secure` when the effective public origin uses `https://`.
+
+### First-run and users
+
+Kuva is invitation-only after setup:
+
+1. The first visit to `/setup` creates the administrator and optionally sets the public origin.
+2. In **Admin → Invitation codes**, the admin creates a single-use code and chooses how long it stays valid (1 hour to 30 days).
+3. The recipient opens `/register`, verifies the code, and creates their own account.
+4. Admins can still create a user directly from **Admin → Create user** with a temporary password.
+
+Invitation codes are stored only as SHA-256 hashes in DragonflyDB. Each one is single-use, is claimed atomically during registration, and disappears when its TTL expires or an admin revokes it. Codes are shown in full only once, when they are created. New and revoked codes appear live in every open admin session. The optional `bun run seed` exists for automated provisioning; it refuses to run if any user exists.
+
+---
+
+## Reverse proxy
+
+The bundled Caddy service already provides the one-origin layout: it publishes `APP_PORT` and routes `/api`, `/i`, `/t`, `/f`, `/p`, `/s`, `/l`, `/og-card.png` and WebSocket upgrades to the API, and everything else to the web app. Set `BASE_URL` to the public HTTPS origin, or set the public origin in first-run setup/Admin → Instance → Network.
+
+For a public domain, put a TLS-terminating proxy in front of the bundled Caddy and bind Caddy to loopback:
+
+```dotenv
+BASE_URL=https://kuva.example.com
+WEB_ORIGIN=https://kuva.example.com
+PUBLIC_API_URL=
+APP_PORT=127.0.0.1:3001
+```
+
+The outer proxy only forwards all paths to `http://127.0.0.1:3001`; do not split `/api` from `/` there unless you replace Caddy. The bundled Caddyfile already handles WebSocket upgrades and the API path split.
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name kuva.example.com;
+
+    client_max_body_size 30m;
+
+    location / {
+        proxy_pass http://127.0.0.1:3001;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 3600s;
+    }
+}
+```
+
+Keep the outer proxy body limit at least as large as `MAX_FILE_SIZE`; the bundled Caddyfile allows 30 MB. If you replace Caddy entirely, route those API paths and `/api/ws` to the API, route everything else to the web app, and leave `PUBLIC_API_URL` empty.
+
+---
+
+## Backups and restore
+
+Back up **both** the database and `/data/uploads`; one without the other leaves broken uploads or orphan files.
+
+```bash
+mkdir -p backups
+
+# Database (custom format)
+docker compose exec -T postgres pg_dump \
+  -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc \
+  > "backups/kuva-$(date +%F).dump"
+
+# Uploaded originals + thumbnails
+docker compose cp api:/data/uploads "./backups/uploads-$(date +%F)"
+```
+
+For a fully consistent snapshot, put the stack in maintenance mode (or stop `api`, `web` and `cleanup`) while copying. Uploads and DB rows are written together, but a backup taken mid-upload can contain a row whose file is absent.
+
+Restore:
+
+```bash
+docker compose stop web api cleanup
+docker compose up -d postgres
+
+# Recreate an empty database if needed, then:
+docker compose exec -T postgres pg_restore \
+  -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists \
+  < backups/kuva-2026-01-01.dump
+
+# Restore files into the volume via the API container (it is stopped; use a helper)
+docker compose cp ./backups/uploads-2026-01-01/. api:/data/uploads/
+docker compose start api web cleanup
+```
+
+Volume names are prefixed by the compose project (`kuva_kuva-postgres`, `kuva_kuva-uploads`, `kuva_kuva-dragonfly`). If you copy volumes directly, use `docker volume inspect` rather than assuming names. Invitation codes are short-lived, so the Dragonfly volume is not part of the normal backup path.
+
+Test restores on a staging stack. A backup you have not restored is only a hope.
+
+---
+
+## Troubleshooting
+
+| Symptom                                       | Check                                                                                                                                                                     |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Uploads 404                                   | Confirm `/i`, `/t`, `/f`, `/p`, `/s`, `/l` and `/og-card.png` reach the API. The bundled Caddyfile does this; custom proxies must mirror it.                              |
+| WebSocket immediately disconnects             | Proxy must forward `Upgrade`/`Connection`, allow `/api/ws`, and use a long read timeout. Origin must match the public URL or `WEB_ORIGIN`.                                |
+| Login succeeds but next request is signed out | Use one public origin, matching Admin → Instance → Network or `BASE_URL`/`WEB_ORIGIN`, and leave `PUBLIC_API_URL` empty. Splitting origins breaks cookies and WebSockets. |
+| `http://localhost:3001` is dead               | Run `bun run dev`, which serves the web app on `:3001`; or start the Docker stack and open `APP_PORT` (default `3001`).                                                   |
+| `413` on uploads                              | Raise both `MAX_FILE_SIZE` and the proxy's body limit, then restart the stack.                                                                                            |
+| Migrations fail                               | API container must include `apps/api/drizzle/meta/_journal.json`; run `bun run db:migrate` locally to inspect.                                                            |
+| Tests fail with missing `TEST_DATABASE_URL`   | Add it to `.env`; start `docker-compose.dev.yml`; ensure `kuva_test` exists.                                                                                              |
+| Port 5432 in use locally                      | Change `POSTGRES_PORT` and both database URLs to another port (for example `55432`).                                                                                      |
+| Real links point at localhost in production   | Set the public origin in Admin → Instance → Network or `BASE_URL`; links are generated at request time.                                                                   |
+| Expired files still use storage               | Check that the `cleanup` service is running; the API only hides expired shares until the worker deletes them.                                                             |
+| Invitations fail to load or register          | Check that DragonflyDB is running (`docker compose ps dragonfly`) and that `REDIS_URL` matches; dev compose exposes it on `DRAGONFLY_PORT`.                               |
+
+---
+
+Built with Bun, Elysia, SvelteKit, Tailwind, Drizzle, PostgreSQL and DragonflyDB. Self-hosted by design.

@@ -1,0 +1,21 @@
+:80 {
+	encode zstd gzip
+
+	request_body {
+		max_size 30MB
+	}
+
+	@api path /api/* /t/* /s/* /og-card.png
+	handle @api {
+		reverse_proxy api:3001
+	}
+
+	@raw path_regexp raw ^/(i|f|p)/[^/]+/raw$
+	handle @raw {
+		reverse_proxy api:3001
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+}

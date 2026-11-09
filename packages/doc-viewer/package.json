@@ -1,0 +1,31 @@
+{
+	"name": "@kuva/doc-viewer",
+	"version": "1.0.0",
+	"private": true,
+	"type": "module",
+	"exports": {
+		".": {
+			"types": "./src/index.ts",
+			"default": "./src/index.ts"
+		},
+		"./DocViewer.svelte": {
+			"types": "./src/DocViewer.svelte",
+			"default": "./src/DocViewer.svelte"
+		}
+	},
+	"scripts": {
+		"check": "tsc --noEmit && svelte-check --tsconfig ./tsconfig.json",
+		"sync:assets": "bun scripts/sync-assets.mjs"
+	},
+	"dependencies": {
+		"@docviewkit/viewer": "^0.2.83",
+		"@lucide/svelte": "^1.69.0"
+	},
+	"devDependencies": {
+		"svelte": "^5.57.3",
+		"svelte-check": "^4.7.8"
+	},
+	"peerDependencies": {
+		"svelte": "^5.0.0"
+	}
+}

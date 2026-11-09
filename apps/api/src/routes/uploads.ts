@@ -1,0 +1,476 @@
+import {
+	MAX_BULK_DELETE,
+	MAX_TEXT_BYTES,
+	MAX_UPLOAD_PAGE_SIZE,
+	MAX_URL_LENGTH,
+	isRecord,
+	type UploadSource,
+} from '@kuva/shared';
+import { Elysia, t } from 'elysia';
+import { config } from '@kuva/lib';
+import {
+	authenticateSession,
+	authenticateUpload,
+	readSessionTokenFromRequest,
+	validatePassword,
+} from '../lib/auth';
+import { toUploadDTO } from '../lib/dto';
+import { ApiError, forbidden, notFound } from '../lib/errors';
+import { detectImageType, assertAllowedImage } from '../lib/image';
+import type { RateLimiter } from '../lib/rate-limit';
+import { authPlugin } from '../realtime/auth';
+import type { RealtimeHub } from '@kuva/lib';
+import type { SystemStatsBroadcaster } from '../services/stats';
+import {
+	deleteUploadForActor,
+	deleteUploadWithToken,
+	deleteUploadsForActor,
+	findUploadById,
+	listUploads,
+	saveFileUpload,
+	saveLinkUpload,
+	saveTextUpload,
+	saveUpload,
+	updateUploadName,
+} from '../services/uploads';
+
+export interface UploadRouteDeps {
+	hub: RealtimeHub;
+	stats: SystemStatsBroadcaster;
+	limiter: RateLimiter;
+}
+
+function readSource(request: Request, authenticatedWithSession: boolean): UploadSource {
+	const header = request.headers.get('x-kuva-source')?.trim().toLowerCase();
+	if (header === 'sharex' || header === 'xerahs' || header === 'web' || header === 'api') {
+		return header;
+	}
+	return authenticatedWithSession ? 'web' : 'api';
+}
+
+function readShareOptions(request: Request): {
+	password?: string;
+	deleteOnRead: boolean;
+	expiresAt: Date | undefined;
+} {
+	const rawPassword = request.headers.get('x-kuva-share-password');
+	const password = rawPassword || undefined;
+	if (password) validatePassword(password);
+	const rawDelete = request.headers.get('x-kuva-delete-on-read')?.trim().toLowerCase();
+	const rawExpiry = request.headers.get('x-kuva-expires-at')?.trim();
+	let expiresAt: Date | undefined;
+	if (rawExpiry) {
+		const parsed = new Date(rawExpiry);
+		if (Number.isNaN(parsed.getTime())) {
+			throw new ApiError(
+				422,
+				'X-Kuva-Expires-At must be an ISO 8601 date and time.',
+				'validation_error',
+			);
+		}
+		if (parsed.getTime() <= Date.now()) {
+			throw new ApiError(422, 'Expiry must be in the future.', 'validation_error');
+		}
+		expiresAt = parsed;
+	}
+	return {
+		password,
+		deleteOnRead: rawDelete === '1' || rawDelete === 'true',
+		expiresAt,
+	};
+}
+
+function assertUploadRate(
+	deps: UploadRouteDeps,
+	userId: string,
+	set: { headers: Record<string, string | number> },
+): void {
+	const rate = deps.limiter.check(
+		`upload:${userId}`,
+		config.uploadRateLimit,
+		config.uploadRateWindowMs,
+	);
+	if (!rate.allowed) {
+		set.headers['retry-after'] = String(rate.retryAfterSeconds);
+		throw new ApiError(429, 'Upload rate limit reached. Please slow down.', 'rate_limited');
+	}
+}
+
+function extensionFromName(name: string): string {
+	const base = name.split(/[\\/]/).pop() ?? '';
+	const dot = base.lastIndexOf('.');
+	if (dot <= 0 || dot === base.length - 1) return 'bin';
+	return (
+		base
+			.slice(dot + 1)
+			.toLowerCase()
+			.replace(/[^a-z0-9]/g, '')
+			.slice(0, 12) || 'bin'
+	);
+}
+
+function assertFileSize(file: File): void {
+	if (file.size === 0) throw new ApiError(422, 'The uploaded file is empty.', 'empty_file');
+	if (file.size > config.maxFileSize) {
+		throw new ApiError(
+			413,
+			`File is too large. Maximum size is ${Math.floor(config.maxFileSize / 1024 / 1024)} MiB.`,
+			'file_too_large',
+		);
+	}
+}
+
+async function readTextPayload(request: Request): Promise<string> {
+	const type = (request.headers.get('content-type') ?? '').toLowerCase();
+	let text: string | undefined;
+
+	if (type.includes('application/json')) {
+		const data: unknown = await request.json().catch(() => null);
+		if (isRecord(data) && typeof data.text === 'string') text = data.text;
+	} else if (type.includes('form-urlencoded') || type.includes('multipart/form-data')) {
+		const form = await request.formData().catch(() => null);
+		const value = form?.get('text') ?? form?.get('content') ?? form?.get('input');
+		if (typeof value === 'string') text = value;
+	} else {
+		text = await request.text();
+	}
+
+	if (text === undefined) {
+		throw new ApiError(
+			422,
+			'Send the text as a raw body, a "text" JSON field, or a "text" form field.',
+			'validation_error',
+		);
+	}
+
+	const bytes = new TextEncoder().encode(text).byteLength;
+	if (bytes === 0) throw new ApiError(422, 'Paste some text before uploading.', 'empty_file');
+	if (bytes > MAX_TEXT_BYTES) {
+		throw new ApiError(413, 'Text is too large. Maximum size is 1 MiB.', 'text_too_large');
+	}
+	return text;
+}
+
+async function readUrlPayload(request: Request): Promise<string> {
+	const type = (request.headers.get('content-type') ?? '').toLowerCase();
+	let url: string | undefined;
+
+	if (type.includes('application/json')) {
+		const data: unknown = await request.json().catch(() => null);
+		if (isRecord(data) && typeof data.url === 'string') url = data.url;
+	} else if (type.includes('form-urlencoded') || type.includes('multipart/form-data')) {
+		const form = await request.formData().catch(() => null);
+		const value = form?.get('url') ?? form?.get('input') ?? form?.get('link');
+		if (typeof value === 'string') url = value;
+	} else {
+		url = await request.text();
+	}
+
+	const trimmed = url?.trim();
+	if (!trimmed) {
+		throw new ApiError(
+			422,
+			'Send the URL as a raw body, a "url" JSON field, or a "url" form field.',
+			'validation_error',
+		);
+	}
+	if (trimmed.length > MAX_URL_LENGTH) {
+		throw new ApiError(413, 'That URL is too long.', 'url_too_long');
+	}
+	return trimmed;
+}
+
+const DELETION_MARK = `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="106 106 300 300">
+	<defs>
+		<linearGradient id="kuva-deletion-logo-gradient" gradientUnits="userSpaceOnUse" x1="119" y1="119" x2="393" y2="393">
+			<stop offset="0" stop-color="#d9ceff" />
+			<stop offset="1" stop-color="#a48bfa" />
+		</linearGradient>
+		<mask id="kuva-deletion-logo-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+			<rect width="512" height="512" fill="#fff" />
+			<circle cx="342" cy="170" r="42" fill="#000" />
+		</mask>
+	</defs>
+	<circle cx="256" cy="256" r="122" fill="none" stroke="url(#kuva-deletion-logo-gradient)" stroke-width="30" mask="url(#kuva-deletion-logo-mask)" />
+	<circle cx="256" cy="256" r="50" fill="url(#kuva-deletion-logo-gradient)" />
+	<circle cx="342" cy="170" r="30" fill="#ffffff" />
+</svg>`)}`;
+
+function deletionPage(): Response {
+	return new Response(
+		`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Deleted · Kuva</title><style>
+		:root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#1e1e2e;color:#cdd6f4;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter",sans-serif}
+		main{text-align:center;padding:32px}h1{font-size:24px;letter-spacing:-.03em}mark{width:40px;height:40px;background:url("${DELETION_MARK}") center/contain no-repeat;display:block;margin:0 auto 18px}
+		p{color:#a6adc8}a{color:#cba6f7}</style></head><body><main><mark aria-hidden="true"></mark><h1>Upload deleted</h1><p>The file and every link to it have been removed.</p><p><a href="${config.baseUrl}">Open Kuva</a></p></main></body></html>`,
+		{
+			status: 200,
+			headers: {
+				'content-type': 'text/html; charset=utf-8',
+				'cache-control': 'no-store',
+				'x-content-type-options': 'nosniff',
+			},
+		},
+	);
+}
+
+export function createUploadRoutes(deps: UploadRouteDeps) {
+	return new Elysia({ name: 'kuva-upload-routes' })
+		.use(authPlugin)
+		.get(
+			'/api/uploads',
+			async ({ user, query }) => {
+				return listUploads(user.id, {
+					search: query.search,
+					kind: query.kind,
+					limit: query.limit,
+					offset: query.offset,
+				});
+			},
+			{
+				kuvaAuth: true,
+				detail: { tags: ['Uploads'], summary: 'List uploads' },
+				query: t.Object({
+					search: t.Optional(t.String({ maxLength: 120 })),
+					kind: t.Optional(
+						t.Union([t.Literal('image'), t.Literal('file'), t.Literal('text'), t.Literal('link')]),
+					),
+					limit: t.Optional(t.Number({ minimum: 1, maximum: MAX_UPLOAD_PAGE_SIZE })),
+					offset: t.Optional(t.Number({ minimum: 0 })),
+				}),
+			},
+		)
+		.get(
+			'/api/uploads/:id',
+			async ({ user, params }) => {
+				const row = await findUploadById(params.id);
+				if (!row) throw notFound('Upload not found.');
+				if (user.role !== 'admin' && row.userId !== user.id) throw forbidden();
+				return toUploadDTO(row, config.baseUrl);
+			},
+			{
+				kuvaAuth: true,
+				detail: { tags: ['Uploads'], summary: 'Get an upload' },
+				params: t.Object({ id: t.String() }),
+			},
+		)
+		.patch(
+			'/api/uploads/:id',
+			async ({ user, params, body }) => {
+				return updateUploadName(params.id, body.name, user, deps);
+			},
+			{
+				kuvaAuth: true,
+				detail: { tags: ['Uploads'], summary: 'Rename an upload' },
+				params: t.Object({ id: t.String() }),
+				body: t.Object({ name: t.String({ minLength: 1, maxLength: 180 }) }),
+			},
+		)
+		.delete(
+			'/api/uploads/:id',
+			async ({ user, params }) => {
+				const deleted = await deleteUploadForActor(params.id, user, deps);
+				return { ok: true, id: deleted.id };
+			},
+			{
+				kuvaAuth: true,
+				detail: { tags: ['Uploads'], summary: 'Delete an upload' },
+				params: t.Object({ id: t.String() }),
+			},
+		)
+		.post(
+			'/api/uploads/bulk-delete',
+			async ({ user, body }) => {
+				const deleted = await deleteUploadsForActor(body.ids, user, deps);
+				return { deleted: deleted.length, ids: deleted.map((row) => row.id) };
+			},
+			{
+				kuvaAuth: true,
+				detail: { tags: ['Uploads'], summary: 'Delete multiple uploads' },
+				body: t.Object({
+					ids: t.Array(t.String(), { minItems: 1, maxItems: MAX_BULK_DELETE }),
+				}),
+			},
+		)
+		.post(
+			'/api/upload',
+			async ({ body, request, set }) => {
+				const principal = await authenticateUpload(request, readSessionTokenFromRequest(request));
+				assertUploadRate(deps, principal.user.id, set);
+
+				const file = body.file;
+				if (!(file instanceof File)) {
+					throw new ApiError(
+						422,
+						'A multipart field named "file" is required.',
+						'validation_error',
+					);
+				}
+				assertFileSize(file);
+
+				const buffer = new Uint8Array(await file.arrayBuffer());
+				const detected = assertAllowedImage(detectImageType(buffer), config.allowedTypes);
+				const share = readShareOptions(request);
+				const result = await saveUpload(
+					{
+						user: principal.user,
+						buffer,
+						originalName: file.name || `upload.${detected.extension}`,
+						detected,
+						source: readSource(request, principal.method === 'session'),
+						...share,
+					},
+					deps,
+				);
+				set.status = 201;
+				return result;
+			},
+			{
+				detail: { tags: ['Uploads'], summary: 'Upload an image' },
+				body: t.Object({ file: t.File() }),
+			},
+		)
+		.post(
+			'/api/upload/file',
+			async ({ body, request, set }) => {
+				const principal = await authenticateUpload(request, readSessionTokenFromRequest(request));
+				assertUploadRate(deps, principal.user.id, set);
+
+				const file = body.file;
+				if (!(file instanceof File)) {
+					throw new ApiError(
+						422,
+						'A multipart field named "file" is required.',
+						'validation_error',
+					);
+				}
+				assertFileSize(file);
+
+				const originalName = file.name || 'file.bin';
+				const share = readShareOptions(request);
+				const result = await saveFileUpload(
+					{
+						user: principal.user,
+						buffer: new Uint8Array(await file.arrayBuffer()),
+						originalName,
+						mimeType: file.type || 'application/octet-stream',
+						extension: extensionFromName(originalName),
+						source: readSource(request, principal.method === 'session'),
+						...share,
+					},
+					deps,
+				);
+				set.status = 201;
+				return result;
+			},
+			{
+				detail: { tags: ['Uploads'], summary: 'Upload a file' },
+				body: t.Object({ file: t.File() }),
+			},
+		)
+		.post(
+			'/api/upload/text',
+			async ({ request, set }) => {
+				const principal = await authenticateUpload(request, readSessionTokenFromRequest(request));
+				assertUploadRate(deps, principal.user.id, set);
+
+				const text = await readTextPayload(request);
+				const share = readShareOptions(request);
+				const result = await saveTextUpload(
+					{
+						user: principal.user,
+						text,
+						source: readSource(request, principal.method === 'session'),
+						...share,
+					},
+					deps,
+				);
+				set.status = 201;
+				return result;
+			},
+			{ parse: 'none', detail: { tags: ['Uploads'], summary: 'Create a text paste' } },
+		)
+		.post(
+			'/api/shorten',
+			async ({ request, set }) => {
+				const principal = await authenticateUpload(request, readSessionTokenFromRequest(request));
+				assertUploadRate(deps, principal.user.id, set);
+
+				const share = readShareOptions(request);
+				const result = await saveLinkUpload(
+					{
+						user: principal.user,
+						url: await readUrlPayload(request),
+						source: readSource(request, principal.method === 'session'),
+						...share,
+					},
+					deps,
+				);
+				set.status = 201;
+				return result;
+			},
+			{ parse: 'none', detail: { tags: ['Links'], summary: 'Shorten a URL' } },
+		)
+		.post(
+			'/api/share',
+			async ({ request, set }) => {
+				const principal = await authenticateUpload(request, readSessionTokenFromRequest(request));
+				assertUploadRate(deps, principal.user.id, set);
+
+				const share = readShareOptions(request);
+				const result = await saveLinkUpload(
+					{
+						user: principal.user,
+						url: await readUrlPayload(request),
+						source: readSource(request, principal.method === 'session'),
+						...share,
+					},
+					deps,
+				);
+				// URL sharing services return a page that presents the link.
+				result.upload.url = result.upload.pageUrl;
+				result.url = result.upload.pageUrl;
+				set.status = 201;
+				return result;
+			},
+			{ parse: 'none', detail: { tags: ['Links'], summary: 'Share a URL' } },
+		)
+		.delete(
+			'/api/upload/:id',
+			async ({ params, query, request }) => {
+				if (query.token) {
+					const deleted = await deleteUploadWithToken(params.id, query.token, deps);
+					return { ok: true, id: deleted.id };
+				}
+				const session = await authenticateSession(readSessionTokenFromRequest(request));
+				if (!session) {
+					throw new ApiError(401, 'Provide a delete token or sign in.', 'unauthorized');
+				}
+				const deleted = await deleteUploadForActor(params.id, session.user, deps);
+				return { ok: true, id: deleted.id };
+			},
+			{
+				detail: { tags: ['Uploads'], summary: 'Delete an upload with a token' },
+				params: t.Object({ id: t.String() }),
+				query: t.Object({ token: t.Optional(t.String({ maxLength: 200 })) }),
+			},
+		)
+		.get(
+			'/api/upload/:id',
+			async ({ params, query, request, set }) => {
+				if (!query.token) {
+					throw new ApiError(422, 'A delete token is required.', 'validation_error');
+				}
+				const deleted = await deleteUploadWithToken(params.id, query.token, deps);
+				if (request.headers.get('accept')?.includes('text/html')) {
+					return deletionPage();
+				}
+				set.status = 200;
+				return { ok: true, id: deleted.id };
+			},
+			{
+				detail: { tags: ['Uploads'], summary: 'Delete an upload by link' },
+				params: t.Object({ id: t.String() }),
+				query: t.Object({ token: t.String({ maxLength: 200 }) }),
+			},
+		);
+}

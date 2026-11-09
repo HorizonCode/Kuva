@@ -1,0 +1,1 @@
+ALTER TABLE "instance_settings" ADD COLUMN "custom_font" jsonb;

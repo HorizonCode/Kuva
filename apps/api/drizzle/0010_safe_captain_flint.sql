@@ -1,0 +1,2 @@
+ALTER TABLE "instance_settings" ADD COLUMN "corner_shape" varchar(16) DEFAULT 'squircle' NOT NULL;--> statement-breakpoint
+ALTER TABLE "instance_settings" ADD COLUMN "border_radius" integer DEFAULT 14 NOT NULL;

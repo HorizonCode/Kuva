@@ -1,0 +1,145 @@
+name: kuva
+
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-kuva}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-kuva}
+    volumes:
+      - kuva-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    # Deliberately not published to the host. Use `docker compose exec postgres
+    # psql` for administration, or a temporary port mapping if you need one.
+
+  dragonfly:
+    image: docker.dragonflydb.io/dragonflydb/dragonfly
+    restart: unless-stopped
+    ulimits:
+      memlock: -1
+    command: ['--dir', '/data', '--dbfilename', 'dump']
+    volumes:
+      - kuva-dragonfly:/data
+    # Deliberately not published to the host. Invitation codes are a private
+    # registration capability and never need to be reached directly.
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      HOST: 0.0.0.0
+      DATABASE_URL: postgres://${POSTGRES_USER:-kuva}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-kuva}
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in .env}
+      BASE_URL: ${BASE_URL:-http://localhost:3001}
+      WEB_ORIGIN: ${BASE_URL:-http://localhost:3001}
+      STORAGE_PATH: /data/uploads
+      MAX_FILE_SIZE: ${MAX_FILE_SIZE:-26214400}
+      ALLOWED_TYPES: ${ALLOWED_TYPES:-image/png,image/jpeg,image/gif,image/webp,image/avif}
+      STRIP_METADATA: ${STRIP_METADATA:-true}
+      DEFAULT_QUOTA_BYTES: ${DEFAULT_QUOTA_BYTES:-5368709120}
+      SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-30}
+      UPLOAD_RATE_LIMIT: ${UPLOAD_RATE_LIMIT:-30}
+      UPLOAD_RATE_WINDOW_MS: ${UPLOAD_RATE_WINDOW_MS:-60000}
+      INVITATION_RATE_LIMIT: ${INVITATION_RATE_LIMIT:-10}
+      NOTIFY_CHANNEL: ${NOTIFY_CHANNEL:-kuva_events}
+      REDIS_URL: redis://dragonfly:6379
+    volumes:
+      - kuva-uploads:/data/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      dragonfly:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'bun',
+          '-e',
+          "fetch('http://127.0.0.1:3001/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  cleanup:
+    build:
+      context: .
+      dockerfile: docker/cleanup.Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER:-kuva}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-kuva}
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in .env}
+      STORAGE_PATH: /data/uploads
+      NOTIFY_CHANNEL: ${NOTIFY_CHANNEL:-kuva_events}
+      INSTANCE_ID: ${CLEANUP_INSTANCE_ID:-cleanup}
+      EXPIRED_CLEANUP_INTERVAL_MS: ${EXPIRED_CLEANUP_INTERVAL_MS:-60000}
+      EXPIRED_CLEANUP_BATCH_SIZE: ${EXPIRED_CLEANUP_BATCH_SIZE:-100}
+    volumes:
+      - kuva-uploads:/data/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
+  web:
+    build:
+      context: .
+      dockerfile: docker/web.Dockerfile
+    restart: unless-stopped
+    environment:
+      PORT: 3000
+      HOST: 0.0.0.0
+      PUBLIC_API_URL: ''
+      INTERNAL_API_URL: http://api:3001
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'bun',
+          '-e',
+          "fetch('http://127.0.0.1:3000/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - '${APP_PORT:-3001}:80'
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - kuva-caddy-data:/data
+      - kuva-caddy-config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+
+volumes:
+  kuva-postgres:
+  kuva-uploads:
+  kuva-dragonfly:
+  kuva-caddy-data:
+  kuva-caddy-config:
