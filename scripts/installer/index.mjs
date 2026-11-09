@@ -428,13 +428,69 @@ async function askBranch(defaultValue) {
 	});
 }
 
-async function askFilesDir() {
-	const value = await askInput({
-		message: 'Upload files directory (blank for the Docker-managed volume)',
-		default: '',
-		validate: (input) => (/[\r\n]/.test(String(input)) ? 'Enter a single directory path.' : true),
-	});
-	return String(value).trim() || null;
+async function askSelect(options) {
+	const { select } = await promptApi();
+	return select({ ...options, theme: promptTheme });
+}
+
+async function askFilesDir(installDir) {
+	for (;;) {
+		const mode = await askSelect({
+			message: 'Where should uploaded files be stored?',
+			choices: [
+				{ name: 'Docker-managed volume (recommended)', value: 'volume' },
+				{ name: 'Choose a host folder', value: 'browse' },
+				{ name: 'Enter a path manually', value: 'manual' },
+			],
+			default: 'volume',
+		});
+
+		if (mode === 'volume') return null;
+
+		if (mode === 'manual') {
+			const value = await askInput({
+				message: 'Upload files directory',
+				default: '',
+				validate: (input) =>
+					/[\r\n]/.test(String(input)) ? 'Enter a single directory path.' : true,
+			});
+			return String(value).trim() || null;
+		}
+
+		const selection = await chooseFilesDirectory(installDir);
+		if (selection) return selection;
+		// Cancelled or unreadable: return to the storage choice.
+	}
+}
+
+async function chooseFilesDirectory(installDir) {
+	let fileSelector;
+	let ItemType;
+	try {
+		({ fileSelector, ItemType } = await import('inquirer-file-selector'));
+	} catch {
+		throw new InstallError(
+			'The directory picker is not installed.',
+			`Run: npm install --prefix ${shellQuote(INSTALLER_DIR)}`,
+		);
+	}
+
+	const start = (await nearestExisting(homedir())) ?? installDir;
+	try {
+		const selection = await fileSelector({
+			message: 'Select the uploads folder (Enter on ./ for the current folder)',
+			basePath: start,
+			type: ItemType.Directory,
+			filter: (item) => item.isDirectory,
+			pageSize: 12,
+			allowCancel: true,
+		});
+		return selection?.path ?? null;
+	} catch (error) {
+		if (error?.name === 'ExitPromptError') throw error;
+		warn(`Could not browse that folder: ${error instanceof Error ? error.message : String(error)}`);
+		return null;
+	}
 }
 
 async function askPort(defaultValue, start) {
@@ -649,12 +705,7 @@ async function configureSettings(options, interactive, source) {
 	}
 	success(`Public URL: ${publicUrl}`);
 
-	let start = options.start;
-	if (start && interactive) {
-		start = await askConfirm('Build and start Kuva now?', true);
-	}
-
-	return { ...source, port, publicUrl, start };
+	return { ...source, port, publicUrl };
 }
 
 async function configureStorage(options, interactive, source) {
@@ -663,7 +714,7 @@ async function configureStorage(options, interactive, source) {
 
 	let filesDir = resolveFilesDir(options.filesDir, source.installDir);
 	if (interactive && options.filesDir === null) {
-		filesDir = resolveFilesDir(await askFilesDir(), source.installDir);
+		filesDir = resolveFilesDir(await askFilesDir(source.installDir), source.installDir);
 	}
 	if (filesDir && filesDir === source.installDir) {
 		throw new InstallError('The upload files directory must differ from the install directory.');
@@ -1425,6 +1476,10 @@ async function main() {
 	const settings = await configureSettings(options, interactive, source);
 	if (!settings) return 0;
 	settings.filesDir = await configureStorage(options, interactive, source);
+	settings.start = options.start;
+	if (settings.start && interactive) {
+		settings.start = await askConfirm('Build and start Kuva now?', true);
+	}
 	settings.timeout = timeoutValue(options.timeout ?? DEFAULT_TIMEOUT);
 	printPlan(settings);
 	if (!(await confirmPlan(interactive))) {

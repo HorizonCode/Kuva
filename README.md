@@ -43,7 +43,7 @@ cd Kuva
 ./install.sh
 ```
 
-`install.sh` bootstraps a Node.js installer with Inquirer prompts. For a new install it offers to use the checkout you are in, writes a `.env`, builds the images and waits for the API. Press Enter through the prompts to keep the defaults: port `3001` and public URL `http://localhost:3001`. Use `--files-dir /path` to store uploads in a host directory instead of the Docker-managed volume; the interactive installer asks for this location as its own step.
+`install.sh` bootstraps a Node.js installer with Inquirer prompts. For a new install it offers to use the checkout you are in, writes a `.env`, builds the images and waits for the API. Press Enter through the prompts to keep the defaults: port `3001` and public URL `http://localhost:3001`. Use `--files-dir /path` to store uploads in a host directory instead of the Docker-managed volume; the interactive installer asks for this location as its own step, with a folder browser and a manual path option.
 
 The repository is currently private, so the raw bootstrap URL is not anonymously accessible. Once it is public, the one-line install is:
 

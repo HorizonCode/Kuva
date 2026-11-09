@@ -120,7 +120,7 @@ Environment:
   KUVA_PURGE       Same as --purge (1/true/yes)
 
 Node.js 20.17+, 22.13+ or 23.5+ and npm are required. The bootstrap installs
-the installer's Inquirer dependency into scripts/installer on first run.
+the installer's prompt dependencies into scripts/installer on first use.
 Remote installs default to https://github.com/HorizonCode/Kuva.git. The
 repository is currently private; clone it with access and run ./install.sh
 from the checkout. The curl commands work once it is public.
@@ -210,10 +210,13 @@ ensure_dependencies() {
 	if [ ! -f "$installer_dir/index.mjs" ]; then
 		die "The checkout at $dir does not contain the Node installer."
 	fi
-	if [ -f "$installer_dir/node_modules/@inquirer/prompts/package.json" ]; then return; fi
+	if [ -f "$installer_dir/node_modules/@inquirer/prompts/package.json" ] &&
+		[ -f "$installer_dir/node_modules/inquirer-file-selector/package.json" ]; then
+		return
+	fi
 	command -v npm >/dev/null 2>&1 ||
-		die "npm is required to install the installer prompt library (it ships with Node.js)."
-	info "Installing installer dependencies (first run only)..."
+		die "npm is required to install the installer prompt dependencies (it ships with Node.js)."
+	info "Installing installer prompt dependencies..."
 	if ! npm install --prefix "$installer_dir" --no-audit --no-fund --no-package-lock \
 		--ignore-scripts --loglevel=error; then
 		die "Could not install the installer prompt library. Check your network and try again."
