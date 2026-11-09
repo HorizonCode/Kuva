@@ -13,7 +13,7 @@ This is the long-form deployment guide: requirements, the guided installer, the 
 
 ## Guided install
 
-The installer is a Node.js application using Inquirer for prompts. `install.sh` is a small curl-friendly bootstrap that downloads or finds the source, installs the installer's prompt dependency, and hands off to the Node flow. A new install walks through ten numbered steps: prerequisites, settings, files location, a review, source download, `.env` generation, validation, image build, startup and health verification. The files location step offers the Docker-managed `kuva-uploads` volume, an interactive folder browser, or a manually entered host path. An update uses seven: prerequisites, review, source refresh, validation, build, restart and verification. An uninstall uses three: prerequisites, review and removal.
+The installer is a Node.js application using Inquirer for prompts. `install.sh` is a small curl-friendly bootstrap that downloads or finds the source, installs the installer's prompt dependency, and hands off to the Node flow. A new install walks through ten numbered steps: prerequisites, settings, files location, a review, source download, `.env` generation, validation, image build, startup and health verification. The files location step offers the Docker-managed `kuva-uploads` volume, an interactive folder browser, or a manually entered host path. A chosen host folder is created and checked for write access and free space, and the build/start confirmation comes after the settings review and configuration validation. If a preserved `kuva-postgres` volume is found, the installer keeps its data and resets the database role password to the new `.env` value before starting the API. An update uses seven: prerequisites, review, source refresh, validation, build, restart and verification. An uninstall uses three: prerequisites, review and removal. In an interactive uninstall the installer asks separately whether to delete the PostgreSQL database and Dragonfly data; the default keeps them.
 
 On a machine with Docker, Docker Compose v2, `git`, `curl`, Node.js 20.17+ and npm, clone the repository with an account that has access and run the installer:
 
@@ -54,23 +54,23 @@ For unattended installs, pass `--yes` and supply the settings as flags or enviro
 ./install.sh --yes --url https://kuva.example.com
 ```
 
-| Option             | Environment       | Description                                                        |
-| ------------------ | ----------------- | ------------------------------------------------------------------ |
-| `--dir PATH`       | `KUVA_DIR`        | Install directory (default `$HOME/kuva`).                          |
-| `--repo URL`       | `KUVA_REPO`       | Git clone URL or GitHub `owner/repo` (default `HorizonCode/Kuva`). |
-| `--branch NAME`    | `KUVA_BRANCH`     | Branch or tag to install (default `main`).                         |
-| `--port PORT`      | `KUVA_PORT`       | Public port for the Caddy proxy (default `3001`).                  |
-| `--url URL`        | `KUVA_URL`        | Public HTTP(S) origin used for links and Open Graph tags.          |
-| `--timeout SECS`   | `KUVA_TIMEOUT`    | Seconds to wait for a healthy install (default `300`).             |
-| `--source-dir DIR` | `KUVA_SOURCE_DIR` | Use an existing checkout instead of cloning.                       |
-| `--files-dir PATH` | `KUVA_FILES_DIR`  | Host directory for uploaded files (default: named volume).         |
-| `--update`         | `KUVA_UPDATE`     | Update an existing installation in place.                          |
-| `--uninstall`      | `KUVA_UNINSTALL`  | Remove the containers and network (keeps `.env` and volumes).      |
-| `--purge`          | `KUVA_PURGE`      | With `--uninstall`, also delete the data volumes and `.env`.       |
-| `--no-start`       | —                 | Write `.env` without building or starting containers.              |
-| `-y`, `--yes`      | —                 | Unattended mode; never prompt.                                     |
-| `--interactive`    | —                 | Force prompts even when stdout is redirected.                      |
-| `-h`, `--help`     | —                 | Show every option.                                                 |
+| Option             | Environment       | Description                                                                      |
+| ------------------ | ----------------- | -------------------------------------------------------------------------------- |
+| `--dir PATH`       | `KUVA_DIR`        | Install directory (default `$HOME/kuva`).                                        |
+| `--repo URL`       | `KUVA_REPO`       | Git clone URL or GitHub `owner/repo` (default `HorizonCode/Kuva`).               |
+| `--branch NAME`    | `KUVA_BRANCH`     | Branch or tag to install (default `main`).                                       |
+| `--port PORT`      | `KUVA_PORT`       | Public port for the Caddy proxy (default `3001`).                                |
+| `--url URL`        | `KUVA_URL`        | Public HTTP(S) origin used for links and Open Graph tags.                        |
+| `--timeout SECS`   | `KUVA_TIMEOUT`    | Seconds to wait for a healthy install (default `300`).                           |
+| `--source-dir DIR` | `KUVA_SOURCE_DIR` | Use an existing checkout instead of cloning.                                     |
+| `--files-dir PATH` | `KUVA_FILES_DIR`  | Host directory for uploaded files (default: named volume).                       |
+| `--update`         | `KUVA_UPDATE`     | Update an existing installation in place.                                        |
+| `--uninstall`      | `KUVA_UNINSTALL`  | Remove containers and network; interactively asks about database/Dragonfly data. |
+| `--purge`          | `KUVA_PURGE`      | With `--uninstall`, also delete all data volumes and `.env`.                     |
+| `--no-start`       | —                 | Write `.env` without building or starting containers.                            |
+| `-y`, `--yes`      | —                 | Unattended mode; never prompt.                                                   |
+| `--interactive`    | —                 | Force prompts even when stdout is redirected.                                    |
+| `-h`, `--help`     | —                 | Show every option.                                                               |
 
 `KUVA_REPO_URL` is also accepted as a full clone URL and overrides `KUVA_REPO`. Remote installs default to `HorizonCode/Kuva`; use `--repo` or `KUVA_REPO` to install a fork. Running `./install.sh` from an existing checkout configures that checkout; `KUVA_SOURCE_DIR=/path` selects one explicitly. `KUVA_UPDATE=1`, `KUVA_UNINSTALL=1` and `KUVA_PURGE=1` are equivalent to `--update`, `--uninstall` and `--purge`; `KUVA_FILES_DIR` is equivalent to `--files-dir`, and relative files paths resolve from the install directory. Updates ignore `--port`, `--url` and `--files-dir` because the existing `.env` is preserved. The bootstrap installs the installer's prompt dependencies into `scripts/installer/node_modules` on first use. The generated `.env` is mode 600, contains a generated database password and session secret, and is never printed.
 
@@ -120,7 +120,7 @@ From the installation checkout, use the installer:
 ./install.sh --update
 ```
 
-It detects the existing `.env`, leaves it and the data volumes untouched, fast-forwards a clean Git checkout when possible, rebuilds the images, restarts the services and waits for the API health endpoint. Add `--yes` for an unattended update. If the checkout has local changes, the installer skips `git pull` and rebuilds the current files; commit or stash them first when you want the latest source.
+It detects the existing `.env`, leaves it and the data volumes untouched, fast-forwards a clean Git checkout when possible, rebuilds the images, aligns the preserved database role password with `.env`, restarts the services and waits for the API health endpoint. Add `--yes` for an unattended update. If the checkout has local changes, the installer skips `git pull` and rebuilds the current files; commit or stash them first when you want the latest source.
 
 Without the installer, the equivalent manual update is:
 
@@ -141,6 +141,8 @@ docker compose up -d
 
 The directory must be writable by the container's `bun` user. The old named volume is left intact; remove it only after verifying the new location. New installs can set this with `--files-dir`; updates preserve `.env`.
 
+If the API reports `password authentication failed for user "kuva"` after a reinstall, the preserved database volume has a different password than `.env`. Run `./install.sh --update`; it aligns the database role password with `.env` before restarting the API.
+
 Migrations run automatically inside the API container. The API image includes the generated Drizzle migration journal and SQL.
 
 ### Uninstalling
@@ -151,15 +153,19 @@ To remove the containers and network without touching your data:
 ./install.sh --uninstall
 ```
 
-This runs `docker compose down --remove-orphans`. It keeps `.env`, the named volumes, host upload directories and the source checkout, so running the installer again afterwards starts from the existing configuration. To delete the database, named volumes and `.env` as well:
+This runs `docker compose down --remove-orphans`. It keeps `.env`, the named volumes, host upload directories and the source checkout, so running the installer again afterwards starts from the existing configuration. A later install detects the preserved database and aligns its password with the new `.env` instead of failing authentication.
+
+In an interactive uninstall, the installer also asks whether to delete the PostgreSQL database and Dragonfly data. The default is no. Choosing yes removes only the `kuva-postgres` and `kuva-dragonfly` volumes; `.env`, uploaded files and Caddy data are preserved.
+
+To delete all data volumes and `.env` as well:
 
 ```bash
 ./install.sh --uninstall --purge
 ```
 
-`--purge` runs `docker compose down -v --remove-orphans` and then removes `.env`; it cannot be undone. A bind-mounted upload directory (`UPLOADS_HOST_PATH`/`--files-dir`) is never deleted, and neither are the checkout or the Docker images. Both commands ask for confirmation; `--yes` is required when there is no terminal. Select another installation with `--dir`/`KUVA_DIR`. `--purge` requires `--uninstall`, and `--update` cannot be combined with `--uninstall`.
+`--purge` runs `docker compose down -v --remove-orphans` and then removes `.env`; it cannot be undone. A bind-mounted upload directory (`UPLOADS_HOST_PATH`/`--files-dir`) is never deleted, and neither are the checkout or the Docker images. `--yes` is required when there is no terminal; an unattended uninstall keeps data unless `--purge` is also given. Select another installation with `--dir`/`KUVA_DIR`. `--purge` requires `--uninstall`, and `--update` cannot be combined with `--uninstall`.
 
-The manual equivalent for the non-destructive path is `docker compose down --remove-orphans`; add `-v` only when you mean to delete the data.
+The manual equivalent for the non-destructive path is `docker compose down --remove-orphans`. To remove only the PostgreSQL and Dragonfly volumes, run `docker volume rm kuva_kuva-postgres kuva_kuva-dragonfly`; add `-v` to `down` only when you mean to delete all data.
 
 ---
 

@@ -43,7 +43,7 @@ cd Kuva
 ./install.sh
 ```
 
-`install.sh` bootstraps a Node.js installer with Inquirer prompts. For a new install it offers to use the checkout you are in, writes a `.env`, builds the images and waits for the API. Press Enter through the prompts to keep the defaults: port `3001` and public URL `http://localhost:3001`. Use `--files-dir /path` to store uploads in a host directory instead of the Docker-managed volume; the interactive installer asks for this location as its own step, with a folder browser and a manual path option.
+`install.sh` bootstraps a Node.js installer with Inquirer prompts. For a new install it offers to use the checkout you are in, writes a `.env`, builds the images and waits for the API. Press Enter through the prompts to keep the defaults: port `3001` and public URL `http://localhost:3001`. Use `--files-dir /path` to store uploads in a host directory instead of the Docker-managed volume; the interactive installer asks for this location as its own step, with a folder browser and a manual path option, and checks the chosen folder for write access and free space. If a previous `kuva-postgres` volume is preserved, the installer keeps its data and aligns the database password with the new `.env`.
 
 The repository is currently private, so the raw bootstrap URL is not anonymously accessible. Once it is public, the one-line install is:
 
@@ -72,13 +72,13 @@ To update an existing installation in place:
 
 The update preserves `.env` and the data volumes, rebuilds and restarts the stack, and verifies health. Add `--yes` for an unattended update.
 
-To remove Kuva's containers and network while keeping `.env` and the data volumes:
+To remove Kuva's containers and network while keeping `.env` and the data volumes by default:
 
 ```bash
 ./install.sh --uninstall
 ```
 
-Add `--purge` to delete the data volumes and `.env` as well. Host upload directories (`--files-dir`), the source checkout and the Docker images are never deleted. Both commands ask for confirmation; an unattended uninstall needs `--yes`.
+An interactive uninstall then asks whether to delete the PostgreSQL database and Dragonfly data. Choosing no, the default, preserves every volume. Choosing yes removes only those two volumes; `.env`, uploaded files and Caddy data are kept. Add `--purge` to delete all data volumes and `.env` as well. Host upload directories (`--files-dir`), the source checkout and the Docker images are never deleted. `--yes` is required without a terminal; an unattended uninstall keeps data unless `--purge` is also given.
 
 Open `http://localhost:3001` (or your public URL) and create the administrator at `/setup`. The OpenAPI UI is at `/api/docs`.
 

@@ -90,8 +90,8 @@ Options:
   --source-dir DIR Use an existing checkout instead of cloning
   --files-dir PATH Host directory for uploads (default: Docker volume)
   --update         Update an existing installation in place
-  --uninstall      Remove the Kuva containers and network
-  --purge          With --uninstall, also delete data volumes and .env
+  --uninstall      Remove the Kuva containers and network (asks about database/Dragonfly data)
+  --purge          With --uninstall, also delete all data volumes and .env
   --no-start       Create .env without building or starting containers
   -y, --yes        Unattended: use flags/defaults, never prompt
   --interactive    Force prompts even when stdout is redirected
@@ -368,6 +368,32 @@ function commandOutput(command, args, cwd) {
 	return result.status === 0 ? result.stdout.trim() : '';
 }
 
+function findExistingVolume(volumeName) {
+	const output = commandOutput('docker', [
+		'volume',
+		'ls',
+		'--filter',
+		`name=${volumeName}`,
+		'--format',
+		'{{.Name}}',
+	]);
+	const names = output
+		.split('\n')
+		.map((name) => name.trim())
+		.filter(Boolean);
+	const projectDefault = `kuva_${volumeName}`;
+	if (names.includes(projectDefault)) return projectDefault;
+	return names.find((name) => name === volumeName || name.endsWith(`_${volumeName}`)) ?? null;
+}
+
+function findExistingDatabaseVolume() {
+	return findExistingVolume('kuva-postgres');
+}
+
+function findExistingDragonflyVolume() {
+	return findExistingVolume('kuva-dragonfly');
+}
+
 function commandSucceeds(command, args, cwd) {
 	const result = spawnSync(command, args, { cwd, stdio: 'ignore' });
 	return result.status === 0;
@@ -552,22 +578,33 @@ async function nearestExisting(target) {
 	}
 }
 
-async function checkDisk(target) {
+async function checkDisk(target, purpose = 'Docker images and uploads') {
 	const existing = await nearestExisting(target);
 	if (!existing) return;
 	try {
 		const stats = await statfs(existing);
 		const gib = (stats.bavail * stats.bsize) / 1024 ** 3;
 		if (gib < 2) {
-			warn(
-				`Only ${gib.toFixed(1)} GiB free under ${existing}; Docker images and uploads need more.`,
-			);
+			warn(`Only ${gib.toFixed(1)} GiB free under ${existing}; ${purpose} need more.`);
 		} else {
 			success(`Disk space: ${gib.toFixed(1)} GiB available.`);
 		}
 	} catch {
 		warn('Could not check free disk space.');
 	}
+}
+
+async function ensureFilesDirectory(filesDir) {
+	try {
+		await mkdir(filesDir, { recursive: true });
+		await access(filesDir, constants.W_OK);
+	} catch {
+		throw new InstallError(
+			`Cannot use ${filesDir} for uploads.`,
+			'Create it with write access for the Docker user, or choose another path with --files-dir/KUVA_FILES_DIR.',
+		);
+	}
+	await checkDisk(filesDir, 'uploads');
 }
 
 function checkDocker() {
@@ -719,8 +756,12 @@ async function configureStorage(options, interactive, source) {
 	if (filesDir && filesDir === source.installDir) {
 		throw new InstallError('The upload files directory must differ from the install directory.');
 	}
-	if (filesDir) success(`Upload files directory: ${filesDir}`);
-	else success('Uploads will use the Docker-managed kuva-uploads volume.');
+	if (filesDir) {
+		await ensureFilesDirectory(filesDir);
+		success(`Upload files directory: ${filesDir}`);
+	} else {
+		success('Uploads will use the Docker-managed kuva-uploads volume.');
+	}
 	return filesDir;
 }
 
@@ -736,7 +777,9 @@ function printPlan(settings) {
 	note('Public URL', settings.publicUrl);
 	note('Port', String(settings.port));
 	note('Files', settings.filesDir ?? 'Docker volume kuva-uploads');
-	note('Start now', settings.start ? 'yes' : 'no');
+	if (settings.resetDatabasePassword) {
+		note('Database', 'existing volume (password will be reset)');
+	}
 }
 
 async function confirmPlan(interactive) {
@@ -906,9 +949,17 @@ async function validateConfiguration(settings, stepNumber = 7, totalSteps = TOTA
 }
 
 async function runCommand(command, args, options = {}) {
-	const { cwd, env = process.env, label = `${command} ${args.join(' ')}` } = options;
+	const { cwd, env = process.env, label = `${command} ${args.join(' ')}`, input } = options;
 	return new Promise((resolve, reject) => {
-		const child = spawn(command, args, { cwd, stdio: 'inherit', env });
+		const child = spawn(command, args, {
+			cwd,
+			stdio: [input === undefined ? 'inherit' : 'pipe', 'inherit', 'inherit'],
+			env,
+		});
+		if (input !== undefined) {
+			child.stdin.on('error', () => {});
+			child.stdin.end(input);
+		}
 
 		const onSigint = () => {
 			interrupted = true;
@@ -1030,6 +1081,11 @@ async function updateInstallation(options, source, interactive) {
 		start: true,
 		timeout: timeoutValue(options.timeout ?? DEFAULT_TIMEOUT),
 	};
+	const databaseVolume = findExistingDatabaseVolume();
+	if (databaseVolume) {
+		settings.existingDatabaseVolume = databaseVolume;
+		settings.resetDatabasePassword = true;
+	}
 
 	step(2, UPDATE_STEPS, 'Reviewing the update plan');
 	await checkDisk(settings.installDir);
@@ -1039,6 +1095,12 @@ async function updateInstallation(options, source, interactive) {
 	note('Port', String(settings.port));
 	note('Files', settings.filesDir ?? 'Docker volume kuva-uploads');
 	note('Source', isGitCheckout(settings.installDir) ? 'Git checkout' : 'local files');
+	if (settings.resetDatabasePassword) {
+		note('Database', 'existing volume (password will be reset)');
+		warn(
+			`Existing database volume ${settings.existingDatabaseVolume} found; its data will be kept and the database password reset to match .env.`,
+		);
+	}
 	if (options.port !== null || options.url !== null || options.filesDir !== null) {
 		warn(
 			'--port, --url and --files-dir are ignored during an update; the existing .env is preserved.',
@@ -1062,6 +1124,23 @@ async function updateInstallation(options, source, interactive) {
 	return 0;
 }
 
+async function removeDataVolumes(settings, volumes) {
+	if (!volumes.length) return;
+	currentStep = 'Removing database and Dragonfly data';
+	try {
+		await runCommand('docker', ['volume', 'rm', ...volumes], {
+			cwd: settings.installDir,
+			label: 'Removing database and Dragonfly volumes',
+		});
+	} catch {
+		throw new InstallError(
+			'Could not remove the PostgreSQL and Dragonfly volumes.',
+			`Run: docker volume rm ${volumes.map(shellQuote).join(' ')}`,
+		);
+	}
+	success(`Removed ${volumes.join(', ')}.`);
+}
+
 async function uninstallInstallation(options, source, interactive) {
 	currentStep = 'Preparing the uninstall';
 	const envPath = path.join(source.installDir, '.env');
@@ -1073,11 +1152,22 @@ async function uninstallInstallation(options, source, interactive) {
 	}
 	const filesDir = envFileValue(contents, 'UPLOADS_HOST_PATH');
 	const settings = { ...source, envPath, filesDir };
+	const dataVolumes = options.purge
+		? []
+		: [findExistingDatabaseVolume(), findExistingDragonflyVolume()].filter(Boolean);
+	let deleteData = false;
 
 	step(2, UNINSTALL_STEPS, 'Reviewing the uninstall plan');
 	note('Install', settings.installDir);
 	note('Config', options.purge ? `${envPath} (will be deleted)` : `${envPath} (preserved)`);
-	note('Data', options.purge ? 'Docker volumes will be deleted' : 'Docker volumes preserved');
+	note(
+		'Data',
+		options.purge
+			? 'Docker volumes will be deleted'
+			: dataVolumes.length
+				? 'Docker volumes preserved by default'
+				: 'No database or Dragonfly volumes found',
+	);
 	note(
 		'Files',
 		filesDir
@@ -1104,10 +1194,23 @@ async function uninstallInstallation(options, source, interactive) {
 			console.log('Uninstall cancelled. Nothing was changed.');
 			return 0;
 		}
+		if (!options.purge && dataVolumes.length > 0) {
+			deleteData = await askConfirm(
+				'Delete the PostgreSQL database and Dragonfly data as well? (.env, uploads and Caddy data are kept)',
+				false,
+			);
+			if (deleteData) {
+				warn('The PostgreSQL database and Dragonfly data will be deleted. This cannot be undone.');
+			}
+		}
 	}
 
 	currentStep = 'Removing Kuva';
-	step(3, UNINSTALL_STEPS, options.purge ? 'Removing Kuva and data' : 'Removing Kuva');
+	step(
+		3,
+		UNINSTALL_STEPS,
+		options.purge || deleteData ? 'Removing Kuva and data' : 'Removing Kuva',
+	);
 	const args = ['compose', 'down'];
 	if (options.purge) args.push('-v');
 	args.push('--remove-orphans');
@@ -1123,6 +1226,10 @@ async function uninstallInstallation(options, source, interactive) {
 		);
 	}
 
+	if (deleteData) {
+		await removeDataVolumes(settings, dataVolumes);
+	}
+
 	let configRemoved = false;
 	if (options.purge) {
 		try {
@@ -1136,7 +1243,7 @@ async function uninstallInstallation(options, source, interactive) {
 		}
 	}
 
-	printUninstallSuccess(settings, options.purge, configRemoved);
+	printUninstallSuccess(settings, options.purge, configRemoved, deleteData);
 	return 0;
 }
 
@@ -1166,6 +1273,92 @@ async function buildImages(settings, stepNumber = 8, totalSteps = TOTAL_STEPS) {
 	success(`Images built in ${Math.round((Date.now() - started) / 1000)}s.`);
 }
 
+function quoteSqlIdentifier(value) {
+	return `"${String(value).replace(/"/g, '""')}"`;
+}
+
+function quoteSqlLiteral(value) {
+	return `'${String(value).replace(/'/g, "''")}'`;
+}
+
+async function waitForPostgres(settings) {
+	const deadline = Date.now() + 120_000;
+	let status = 'starting';
+	while (Date.now() < deadline) {
+		const id = commandOutput('docker', ['compose', 'ps', '-q', 'postgres'], settings.installDir);
+		if (id) {
+			status = commandOutput('docker', ['inspect', '-f', '{{.State.Health.Status}}', id]) || status;
+			if (status === 'healthy') {
+				success('PostgreSQL is healthy.');
+				return;
+			}
+			if (status === 'unhealthy') break;
+		}
+		await sleep(2_000);
+	}
+	throw new InstallError(
+		`PostgreSQL did not become healthy (last status: ${status || 'unknown'}).`,
+		`Check the database logs with: cd ${shellQuote(settings.installDir)} && docker compose logs postgres`,
+	);
+}
+
+async function prepareExistingDatabase(settings) {
+	if (!settings.existingDatabaseVolume) return;
+	currentStep = 'Preparing the existing database';
+	info('Starting PostgreSQL to update the preserved database password...');
+	try {
+		await runCommand('docker', ['compose', 'up', '-d', 'postgres'], {
+			cwd: settings.installDir,
+			label: 'Starting PostgreSQL',
+		});
+	} catch {
+		throw new InstallError(
+			'Could not start PostgreSQL with the existing database volume.',
+			'Check docker compose logs postgres and the volume permissions.',
+		);
+	}
+	await waitForPostgres(settings);
+
+	const contents = await readFile(settings.envPath, 'utf8');
+	const user = envFileValue(contents, 'POSTGRES_USER') ?? 'kuva';
+	const database = envFileValue(contents, 'POSTGRES_DB') ?? 'kuva';
+	const password = envFileValue(contents, 'POSTGRES_PASSWORD');
+	if (!password) {
+		throw new InstallError(`POSTGRES_PASSWORD is missing from ${settings.envPath}.`);
+	}
+	const sql = `ALTER USER ${quoteSqlIdentifier(user)} WITH PASSWORD ${quoteSqlLiteral(password)};\n`;
+	try {
+		await runCommand(
+			'docker',
+			[
+				'compose',
+				'exec',
+				'-T',
+				'postgres',
+				'psql',
+				'-w',
+				'-U',
+				user,
+				'-d',
+				database,
+				'-v',
+				'ON_ERROR_STOP=1',
+			],
+			{
+				cwd: settings.installDir,
+				input: sql,
+				label: 'Database password update',
+			},
+		);
+	} catch {
+		throw new InstallError(
+			'Could not update the existing database password.',
+			`The database may use a different POSTGRES_USER or POSTGRES_DB. Restore the original .env, or remove the ${settings.existingDatabaseVolume} volume to start with an empty database.`,
+		);
+	}
+	success('Database password updated for the existing data.');
+}
+
 async function startServices(settings, stepNumber = 9, totalSteps = TOTAL_STEPS) {
 	if (!settings.start) {
 		skipStep(stepNumber, totalSteps, 'Starting services');
@@ -1174,6 +1367,10 @@ async function startServices(settings, stepNumber = 9, totalSteps = TOTAL_STEPS)
 
 	currentStep = 'Starting services';
 	step(stepNumber, totalSteps, 'Starting services');
+	if (settings.resetDatabasePassword) {
+		await prepareExistingDatabase(settings);
+		currentStep = 'Starting services';
+	}
 	try {
 		await runCommand('docker', ['compose', 'up', '-d'], {
 			cwd: settings.installDir,
@@ -1328,7 +1525,7 @@ function printUpdateSuccess(settings) {
 	blank();
 }
 
-function printUninstallSuccess(settings, purge, configRemoved) {
+function printUninstallSuccess(settings, purge, configRemoved, deleteData) {
 	blank();
 	console.log(`  ${paint('green', '✔')} ${paint('bold', 'Kuva uninstalled.')}`);
 	blank();
@@ -1341,7 +1538,14 @@ function printUninstallSuccess(settings, purge, configRemoved) {
 				: `${settings.envPath} (could not be removed)`
 			: `${settings.envPath} (preserved)`,
 	);
-	note('Data', purge ? 'Docker volumes removed' : 'Docker volumes preserved');
+	note(
+		'Data',
+		purge
+			? 'Docker volumes removed'
+			: deleteData
+				? 'PostgreSQL and Dragonfly data removed'
+				: 'Docker volumes preserved',
+	);
 	note(
 		'Files',
 		settings.filesDir
@@ -1352,7 +1556,13 @@ function printUninstallSuccess(settings, purge, configRemoved) {
 	);
 	blank();
 	muted('The source checkout was not deleted.');
-	if (!purge) muted('Run with --purge to delete the data volumes and .env as well.');
+	if (!purge) {
+		muted(
+			deleteData
+				? 'The .env, uploads and Caddy data were preserved.'
+				: 'Run with --purge to delete all data volumes and .env as well.',
+		);
+	}
 	if (purge && settings.filesDir) muted('The host upload directory was not deleted.');
 	muted('The Docker images were not removed.');
 	blank();
@@ -1365,6 +1575,11 @@ function printNoStart(settings) {
 	note('Config', settings.envPath);
 	note('Public URL', settings.publicUrl);
 	note('Files', settings.filesDir ?? 'Docker volume kuva-uploads');
+	if (settings.resetDatabasePassword) {
+		warn(
+			'The preserved database password was not updated because startup was skipped. Run ./install.sh --update before starting Kuva.',
+		);
+	}
 	blank();
 	console.log(`  Start Kuva with:`);
 	console.log(`    cd ${shellQuote(settings.installDir)} && docker compose up -d --build`);
@@ -1477,10 +1692,17 @@ async function main() {
 	if (!settings) return 0;
 	settings.filesDir = await configureStorage(options, interactive, source);
 	settings.start = options.start;
-	if (settings.start && interactive) {
-		settings.start = await askConfirm('Build and start Kuva now?', true);
-	}
 	settings.timeout = timeoutValue(options.timeout ?? DEFAULT_TIMEOUT);
+	if (settings.start) {
+		const databaseVolume = findExistingDatabaseVolume();
+		if (databaseVolume) {
+			settings.existingDatabaseVolume = databaseVolume;
+			settings.resetDatabasePassword = true;
+			warn(
+				`Existing database volume ${databaseVolume} found; its data will be kept and the database password reset to match the new .env.`,
+			);
+		}
+	}
 	printPlan(settings);
 	if (!(await confirmPlan(interactive))) {
 		console.log('Installation cancelled. Nothing was changed.');
@@ -1490,6 +1712,10 @@ async function main() {
 	await prepareSource(settings);
 	await writeConfiguration(settings);
 	await validateConfiguration(settings);
+
+	if (settings.start && interactive) {
+		settings.start = await askConfirm('Build and start Kuva now?', true);
+	}
 
 	if (!settings.start) {
 		skipStep(8, TOTAL_STEPS, 'Building images');
