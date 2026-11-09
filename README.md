@@ -31,7 +31,7 @@ The stack is a single Docker Compose deployment: Caddy, SvelteKit, Elysia, Postg
 - **Live updates:** authenticated WebSockets keep galleries, quotas and admin views in sync.
 - **One origin:** Caddy serves the app, API, public links and WebSockets on one port.
 - **Local-first:** PostgreSQL, DragonflyDB and uploads stay on the host.
-- **Guided install:** checks prerequisites, generates secrets, builds, starts and health-checks the stack.
+- **Guided install:** checks prerequisites, generates secrets, builds, starts and health-checks the stack, with in-place updates.
 
 ## Quick start
 
@@ -43,7 +43,7 @@ cd Kuva
 ./install.sh
 ```
 
-`install.sh` bootstraps a Node.js installer with Inquirer prompts. The installer offers to use the checkout you are in, writes a `.env`, builds the images and waits for the API. Press Enter through the prompts to keep the defaults: port `3001` and public URL `http://localhost:3001`.
+`install.sh` bootstraps a Node.js installer with Inquirer prompts. For a new install it offers to use the checkout you are in, writes a `.env`, builds the images and waits for the API. Press Enter through the prompts to keep the defaults: port `3001` and public URL `http://localhost:3001`.
 
 The repository is currently private, so the raw bootstrap URL is not anonymously accessible. Once it is public, the one-line install is:
 
@@ -63,6 +63,14 @@ For an unattended install:
 ```bash
 ./install.sh --yes --url https://kuva.example.com
 ```
+
+To update an existing installation in place:
+
+```bash
+./install.sh --update
+```
+
+The update preserves `.env` and the data volumes, rebuilds and restarts the stack, and verifies health. Add `--yes` for an unattended update.
 
 Open `http://localhost:3001` (or your public URL) and create the administrator at `/setup`. The OpenAPI UI is at `/api/docs`.
 

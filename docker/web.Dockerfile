@@ -18,6 +18,8 @@ COPY --from=build --chown=bun:bun /app/node_modules ./node_modules
 COPY --from=build --chown=bun:bun /app/package.json ./package.json
 COPY --from=build --chown=bun:bun /app/bun.lock ./bun.lock
 COPY --from=build --chown=bun:bun /app/apps/web/package.json ./apps/web/package.json
+# Bun's isolated workspace install links app dependencies here, not at the root.
+COPY --from=build --chown=bun:bun /app/apps/web/node_modules ./apps/web/node_modules
 COPY --from=build --chown=bun:bun /app/apps/web/build ./apps/web/build
 COPY --from=build --chown=bun:bun /app/packages/captcha ./packages/captcha
 COPY --from=build --chown=bun:bun /app/packages/shared ./packages/shared

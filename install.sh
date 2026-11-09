@@ -15,11 +15,15 @@ DIR_SET=0
 REPO_SET=0
 BRANCH_SET=0
 ASSUME_YES=0
+UPDATE=0
 TTY_FD=""
 
 if [ -n "${KUVA_REPO_URL:-}" ] || [ -n "${KUVA_REPO:-}" ]; then REPO_SET=1; fi
 if [ -n "${KUVA_BRANCH:-}" ]; then BRANCH_SET=1; fi
 if [ -n "${KUVA_DIR:-}" ]; then DIR_SET=1; fi
+case "${KUVA_UPDATE:-}" in
+	1 | [Tt][Rr][Uu][Ee] | [Yy][Ee][Ss]) UPDATE=1 ;;
+esac
 
 if [ -t 1 ]; then
 	BOLD=$'\033[1m'
@@ -58,14 +62,16 @@ die() {
 
 usage() {
 	cat <<'EOF'
-Install Kuva with Docker Compose.
+Install or update Kuva with Docker Compose.
 
 install.sh bootstraps the Node.js installer, which checks prerequisites,
-prompts with Inquirer, writes .env with generated secrets, builds the images,
-starts the stack and verifies the health endpoint.
+prompts with Inquirer, writes .env for new installations, builds the images,
+starts the stack and verifies the health endpoint. With --update it preserves
+the existing .env, rebuilds the images and restarts the stack.
 
 Usage:
   ./install.sh
+  ./install.sh --update
   KUVA_REPO=owner/fork ./install.sh
   curl -fsSL https://raw.githubusercontent.com/HorizonCode/Kuva/main/install.sh | bash
   curl -fsSL https://raw.githubusercontent.com/HorizonCode/Kuva/main/install.sh | bash -s -- --yes --url https://kuva.example.com
@@ -78,6 +84,7 @@ Options:
   --url URL        Public HTTP(S) origin, for example https://kuva.example.com
   --timeout SECS   Seconds to wait for a healthy install (default: 300)
   --source-dir DIR Use an existing checkout instead of cloning
+  --update         Update an existing installation in place
   --no-start       Create .env without building or starting containers
   -y, --yes        Unattended: use flags/defaults, never prompt
   --interactive    Force prompts even when stdout is redirected
@@ -92,6 +99,7 @@ Environment:
   KUVA_URL         Same as --url
   KUVA_TIMEOUT     Same as --timeout
   KUVA_SOURCE_DIR  Use an existing checkout instead of cloning
+  KUVA_UPDATE      Same as --update (1/true/yes)
 
 Node.js 20.17+, 22.13+ or 23.5+ and npm are required. The bootstrap installs
 the installer's Inquirer dependency into scripts/installer on first run.
@@ -251,6 +259,10 @@ while [ $# -gt 0 ]; do
 			SOURCE_DIR="${1#*=}"
 			shift
 			;;
+		--update)
+			UPDATE=1
+			shift
+			;;
 		-y | --yes)
 			ASSUME_YES=1
 			shift
@@ -265,7 +277,9 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
-open_tty
+if [ "$ASSUME_YES" -ne 1 ]; then
+	open_tty
+fi
 
 if ! command -v node >/dev/null 2>&1; then
 	die "Node.js $INSTALLER_VERSION+ is required for the installer. Install Node.js from https://nodejs.org/ and run this again."
@@ -289,6 +303,29 @@ fi
 # A local checkout is the default when no remote source was requested.
 if [ -z "$REPO_INPUT" ] && [ "$DIR_SET" -eq 0 ] && [ -n "$LOCAL_SOURCE" ]; then
 	run_installer "$LOCAL_SOURCE" "${ARGS[@]}"
+fi
+
+# An explicit update must use an existing checkout. Prefer the selected
+# directory, then a local checkout, then the default install directory.
+if [ "$UPDATE" -eq 1 ]; then
+	if [ -z "$SOURCE_DIR" ] && [ "$DIR_SET" -eq 0 ] && [ -n "$LOCAL_SOURCE" ]; then
+		SOURCE_DIR="$LOCAL_SOURCE"
+	fi
+	if [ -z "$SOURCE_DIR" ]; then
+		INSTALL_DIR="$(expand_dir "$INSTALL_DIR")"
+		if is_kuva_checkout "$INSTALL_DIR"; then SOURCE_DIR="$INSTALL_DIR"; fi
+	fi
+	[ -n "$SOURCE_DIR" ] ||
+		die "No existing Kuva installation found at $INSTALL_DIR. Run without --update to install Kuva."
+	run_installer "$SOURCE_DIR" "${ARGS[@]}"
+fi
+
+# Existing checkouts are handed to the Node installer, which offers an update.
+if [ -z "$SOURCE_DIR" ] && [ -z "$REPO_INPUT" ]; then
+	INSTALL_DIR="$(expand_dir "$INSTALL_DIR")"
+	if is_kuva_checkout "$INSTALL_DIR"; then
+		run_installer "$INSTALL_DIR" "${ARGS[@]}"
+	fi
 fi
 
 printf '\n  %s%s%s  %s\n' "$BOLD" "$MAUVE" "Kuva installer" "$RESET"

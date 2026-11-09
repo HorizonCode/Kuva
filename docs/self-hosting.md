@@ -13,7 +13,7 @@ This is the long-form deployment guide: requirements, the guided installer, the 
 
 ## Guided install
 
-The installer is a Node.js application using Inquirer for prompts. `install.sh` is a small curl-friendly bootstrap that downloads or finds the source, installs the installer's prompt dependency, and hands off to the Node flow. It walks through nine numbered steps: prerequisites, settings, a review, source download, `.env` generation, validation, image build, startup and health verification.
+The installer is a Node.js application using Inquirer for prompts. `install.sh` is a small curl-friendly bootstrap that downloads or finds the source, installs the installer's prompt dependency, and hands off to the Node flow. A new install walks through nine numbered steps: prerequisites, settings, a review, source download, `.env` generation, validation, image build, startup and health verification. An update uses seven: prerequisites, review, source refresh, validation, build, restart and verification.
 
 On a machine with Docker, Docker Compose v2, `git`, `curl`, Node.js 20.17+ and npm, clone the repository with an account that has access and run the installer:
 
@@ -23,7 +23,7 @@ cd Kuva
 ./install.sh
 ```
 
-The installer offers to use the checkout it is running from. Press Enter to accept that directory, port `3001` and `http://localhost:3001`.
+The installer offers to use the checkout it is running from. Press Enter to accept that directory, port `3001` and `http://localhost:3001`. If that directory already has a `.env`, the installer detects the existing installation and asks whether to update it in place.
 
 The repository is currently private, so the one-line bootstrap cannot fetch the raw script anonymously. Once it is public, the bootstrap works without a checkout:
 
@@ -38,7 +38,15 @@ curl -fsSL https://raw.githubusercontent.com/HorizonCode/Kuva/main/install.sh | 
   bash -s -- --yes --url https://kuva.example.com
 ```
 
-The installer stops with an explanation if a step fails and never overwrites an existing `.env`. If an earlier run stopped after cloning, re-running with the same directory and repository continues from that checkout.
+To update an existing installation, run the installer from its checkout:
+
+```bash
+./install.sh --update
+```
+
+The update preserves `.env` and the data volumes, fast-forwards a clean Git checkout when possible, rebuilds images, restarts services and verifies health. Use `./install.sh --update --yes` for an unattended update. See [Updating](#updating) for the manual alternative.
+
+The installer stops with an explanation if a step fails and never overwrites an existing `.env`. If an earlier run stopped after cloning, re-running with the same directory and repository continues from that checkout. In unattended mode, an existing installation requires the explicit `--update` flag.
 
 For unattended installs, pass `--yes` and supply the settings as flags or environment variables:
 
@@ -55,12 +63,13 @@ For unattended installs, pass `--yes` and supply the settings as flags or enviro
 | `--url URL`        | `KUVA_URL`        | Public HTTP(S) origin used for links and Open Graph tags.          |
 | `--timeout SECS`   | `KUVA_TIMEOUT`    | Seconds to wait for a healthy install (default `300`).             |
 | `--source-dir DIR` | `KUVA_SOURCE_DIR` | Use an existing checkout instead of cloning.                       |
+| `--update`         | `KUVA_UPDATE`     | Update an existing installation in place.                          |
 | `--no-start`       | —                 | Write `.env` without building or starting containers.              |
 | `-y`, `--yes`      | —                 | Unattended mode; never prompt.                                     |
 | `--interactive`    | —                 | Force prompts even when stdout is redirected.                      |
 | `-h`, `--help`     | —                 | Show every option.                                                 |
 
-`KUVA_REPO_URL` is also accepted as a full clone URL and overrides `KUVA_REPO`. Remote installs default to `HorizonCode/Kuva`; use `--repo` or `KUVA_REPO` to install a fork. Running `./install.sh` from an existing checkout configures that checkout; `KUVA_SOURCE_DIR=/path` selects one explicitly. The bootstrap installs `@inquirer/prompts` into `scripts/installer/node_modules` on first use. The generated `.env` is mode 600, contains a generated database password and session secret, and is never printed.
+`KUVA_REPO_URL` is also accepted as a full clone URL and overrides `KUVA_REPO`. Remote installs default to `HorizonCode/Kuva`; use `--repo` or `KUVA_REPO` to install a fork. Running `./install.sh` from an existing checkout configures that checkout; `KUVA_SOURCE_DIR=/path` selects one explicitly. `KUVA_UPDATE=1` is equivalent to `--update`; updates ignore `--port` and `--url` because the existing `.env` is preserved. The bootstrap installs `@inquirer/prompts` into `scripts/installer/node_modules` on first use. The generated `.env` is mode 600, contains a generated database password and session secret, and is never printed.
 
 ## Quick start with Docker
 
@@ -101,6 +110,16 @@ APP_PORT=3001                           # the one published compose port
 For a real domain, terminate TLS in front of the stack and set `BASE_URL` to the public HTTPS origin. You can also set the public origin during first-run setup or later in **Admin → Instance → Network**; that stored value overrides `BASE_URL`/`WEB_ORIGIN` at runtime. Kuva's image links and Open Graph tags use the effective public origin. The API and web app should not be exposed on separate public origins.
 
 ### Updating
+
+From the installation checkout, use the installer:
+
+```bash
+./install.sh --update
+```
+
+It detects the existing `.env`, leaves it and the data volumes untouched, fast-forwards a clean Git checkout when possible, rebuilds the images, restarts the services and waits for the API health endpoint. Add `--yes` for an unattended update. If the checkout has local changes, the installer skips `git pull` and rebuilds the current files; commit or stash them first when you want the latest source.
+
+Without the installer, the equivalent manual update is:
 
 ```bash
 git pull
@@ -169,7 +188,13 @@ PUBLIC_API_URL=
 APP_PORT=127.0.0.1:3001
 ```
 
-The outer proxy only forwards all paths to `http://127.0.0.1:3001`; do not split `/api` from `/` there unless you replace Caddy. The bundled Caddyfile already handles WebSocket upgrades and the API path split.
+The outer proxy forwards all paths to `http://127.0.0.1:3001`; do not split `/api` from `/` there unless you replace Caddy. The bundled Caddyfile already handles the API path split and WebSocket upgrades. The examples below assume the proxy runs on the Docker host. If it runs in a container on the same Compose network, target `caddy:80` instead. If it runs on another machine, bind `APP_PORT` to a private interface and firewall that port to the proxy host.
+
+The body limit must be at least `MAX_FILE_SIZE`. The examples use 30 MB, matching the bundled Caddyfile's limit for the default 25 MiB upload size; raise them together.
+
+### Nginx
+
+Put the `map` block in the `http` context (for example, in `nginx.conf` or a file included from it), then add the server blocks:
 
 ```nginx
 map $http_upgrade $connection_upgrade {
@@ -178,25 +203,93 @@ map $http_upgrade $connection_upgrade {
 }
 
 server {
+    listen 80;
+    server_name kuva.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
     listen 443 ssl http2;
     server_name kuva.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/kuva.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/kuva.example.com/privkey.pem;
 
     client_max_body_size 30m;
 
     location / {
         proxy_pass http://127.0.0.1:3001;
         proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $connection_upgrade;
         proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        proxy_request_buffering off;
         proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
     }
 }
 ```
 
-Keep the outer proxy body limit at least as large as `MAX_FILE_SIZE`; the bundled Caddyfile allows 30 MB. If you replace Caddy entirely, route those API paths and `/api/ws` to the API, route everything else to the web app, and leave `PUBLIC_API_URL` empty.
+On Nginx 1.25.1 or newer, use `listen 443 ssl;` with `http2 on;` instead of `listen 443 ssl http2;`.
+
+### Caddy
+
+Caddy obtains and renews TLS certificates automatically. Its `reverse_proxy` directive handles WebSocket upgrades and sets the `Host`, `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` headers:
+
+```caddyfile
+kuva.example.com {
+    request_body {
+        max_size 30MB
+    }
+
+    reverse_proxy 127.0.0.1:3001
+}
+```
+
+### Apache
+
+Enable the proxy, WebSocket, TLS and header modules. On Debian or Ubuntu:
+
+```bash
+a2enmod proxy proxy_http proxy_wstunnel ssl headers
+systemctl reload apache2
+```
+
+```apache
+<VirtualHost *:80>
+    ServerName kuva.example.com
+    Redirect permanent / https://kuva.example.com/
+</VirtualHost>
+
+<VirtualHost *:443>
+    ServerName kuva.example.com
+
+    SSLEngine on
+    SSLCertificateFile    /etc/letsencrypt/live/kuva.example.com/fullchain.pem
+    SSLCertificateKeyFile /etc/letsencrypt/live/kuva.example.com/privkey.pem
+
+    ProxyRequests Off
+    ProxyPreserveHost On
+    ProxyTimeout 3600
+    RequestHeader set X-Forwarded-Proto "https"
+
+    # 30 MiB; keep at least MAX_FILE_SIZE.
+    LimitRequestBody 31457280
+
+    # Keep the WebSocket route before the HTTP catch-all.
+    ProxyPassMatch ^/api/ws$ ws://127.0.0.1:3001/api/ws
+
+    ProxyPass        / http://127.0.0.1:3001/
+    ProxyPassReverse / http://127.0.0.1:3001/
+</VirtualHost>
+```
+
+If you replace Caddy entirely, route `/api`, `/i`, `/t`, `/f`, `/p`, `/s`, `/l`, `/og-card.png` and `/api/ws` to the API, route everything else to the web app, and leave `PUBLIC_API_URL` empty.
 
 ---
 

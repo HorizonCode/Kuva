@@ -50,6 +50,7 @@ const DEFAULT_BRANCH = 'main';
 const DEFAULT_REPO = 'HorizonCode/Kuva';
 const DEFAULT_TIMEOUT = 300;
 const TOTAL_STEPS = 9;
+const UPDATE_STEPS = 7;
 const INSTALLER_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 let prompts = null;
@@ -67,13 +68,15 @@ class InstallError extends Error {
 function usage() {
 	console.log(`Kuva installer
 
-Checks prerequisites, writes a fresh .env with generated secrets, builds the
-Docker images, starts the stack and verifies the API health endpoint. The
-prompts use Inquirer and work when install.sh is piped to bash.
+Checks prerequisites, installs or updates Kuva, writes a fresh .env for new
+installations, builds the Docker images, starts the stack and verifies the API
+health endpoint. The prompts use Inquirer and work when install.sh is piped to
+bash.
 
 Usage:
   ./install.sh [options]
   node scripts/installer/index.mjs [options]
+  ./install.sh --update
 
 Options:
   --dir PATH       Install directory (default: $HOME/kuva for remote installs)
@@ -83,6 +86,7 @@ Options:
   --url URL        Public HTTP(S) origin, for example https://kuva.example.com
   --timeout SECS   Seconds to wait for a healthy install (default: 300)
   --source-dir DIR Use an existing checkout instead of cloning
+  --update         Update an existing installation in place
   --no-start       Create .env without building or starting containers
   -y, --yes        Unattended: use flags/defaults, never prompt
   --interactive    Force prompts even when stdout is redirected
@@ -97,18 +101,25 @@ Environment:
   KUVA_URL         Same as --url
   KUVA_TIMEOUT     Same as --timeout
   KUVA_SOURCE_DIR  Use an existing checkout instead of cloning
+  KUVA_UPDATE      Same as --update (1/true/yes)
 
 Remote installs default to https://github.com/HorizonCode/Kuva.git. The
 repository is currently private; clone it with access and run this from the
 checkout. The curl bootstrap works once it is public.
 
-The installer refuses to overwrite an existing .env. The generated file is
-mode 600 and its generated secrets are never printed.`);
+The installer never overwrites an existing .env. Run with --update to rebuild
+and restart an existing installation; the update path preserves .env and data
+volumes and fast-forwards a clean Git checkout when possible.`);
 }
 
 function envValue(name) {
 	const value = process.env[name];
 	return value === undefined || value === '' ? null : value;
+}
+
+function envFlag(name) {
+	const value = envValue(name);
+	return value !== null && /^(1|true|yes)$/i.test(value);
 }
 
 function parseCli(argv) {
@@ -120,6 +131,7 @@ function parseCli(argv) {
 		url: envValue('KUVA_URL'),
 		timeout: envValue('KUVA_TIMEOUT'),
 		sourceDir: envValue('KUVA_SOURCE_DIR'),
+		update: envFlag('KUVA_UPDATE'),
 		start: true,
 		yes: false,
 		interactive: false,
@@ -129,6 +141,8 @@ function parseCli(argv) {
 		const argument = argv[index];
 		if (argument === '--no-start') {
 			options.start = false;
+		} else if (argument === '--update') {
+			options.update = true;
 		} else if (argument === '-y' || argument === '--yes') {
 			options.yes = true;
 		} else if (argument === '--interactive') {
@@ -262,6 +276,38 @@ async function isCheckout(dir) {
 	}
 }
 
+async function isConfigured(dir) {
+	return (await isCheckout(dir)) && exists(path.join(dir, '.env'));
+}
+
+async function findExistingInstallation(options) {
+	if (options.sourceDir) return expandPath(options.sourceDir);
+	if (options.dir) return expandPath(options.dir);
+	if (!options.repo && (await isCheckout(process.cwd()))) return process.cwd();
+	return path.join(homedir(), 'kuva');
+}
+
+function envFileValue(contents, key) {
+	const match = contents.match(new RegExp(`^${key}=(.*)$`, 'm'));
+	if (!match) return null;
+	let value = match[1].trim();
+	if (
+		(value.startsWith('"') && value.endsWith('"')) ||
+		(value.startsWith("'") && value.endsWith("'"))
+	) {
+		value = value.slice(1, -1);
+	}
+	return value || null;
+}
+
+function portFromBinding(raw, fallback = DEFAULT_PORT) {
+	const match = String(raw ?? '')
+		.trim()
+		.match(/(?:^|:)(\d+)$/);
+	const port = Number(match?.[1]);
+	return Number.isInteger(port) && port >= 1 && port <= 65_535 ? port : fallback;
+}
+
 async function assertCheckout(dir) {
 	if (!(await isCheckout(dir))) {
 		throw new InstallError(
@@ -275,13 +321,17 @@ async function assertNotConfigured(dir) {
 	if (await exists(path.join(dir, '.env'))) {
 		throw new InstallError(
 			`An installation already exists at ${dir}.`,
-			`To update it: cd ${shellQuote(dir)} && git pull && docker compose up -d --build`,
+			`Run ./install.sh --update to update it, or choose another directory with --dir/KUVA_DIR.`,
 		);
 	}
 }
 
-function commandOutput(command, args) {
-	const result = spawnSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+function commandOutput(command, args, cwd) {
+	const result = spawnSync(command, args, {
+		cwd,
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'pipe'],
+	});
 	return result.status === 0 ? result.stdout.trim() : '';
 }
 
@@ -292,6 +342,10 @@ function commandSucceeds(command, args, cwd) {
 
 function commandExists(command) {
 	return commandOutput('sh', ['-c', `command -v ${shellQuote(command)}`]).length > 0;
+}
+
+function isGitCheckout(dir) {
+	return commandSucceeds('git', ['rev-parse', '--is-inside-work-tree'], dir);
 }
 
 async function promptApi() {
@@ -444,9 +498,9 @@ function checkDocker() {
 	success('Docker and Docker Compose v2 are available.');
 }
 
-async function checkPrerequisites(options) {
+async function checkPrerequisites(options, totalSteps = TOTAL_STEPS) {
 	currentStep = 'Checking prerequisites';
-	step(1, TOTAL_STEPS, 'Checking prerequisites');
+	step(1, totalSteps, 'Checking prerequisites');
 	note('Platform', `${platform()} ${arch()}`);
 	note('Node', process.version);
 
@@ -465,7 +519,6 @@ async function discoverSource(options, interactive) {
 
 	if (sourceDir) {
 		await assertCheckout(sourceDir);
-		await assertNotConfigured(sourceDir);
 		installDir = sourceDir;
 		success(`Using the checkout at ${sourceDir}.`);
 		return { sourceDir, installDir, repoUrl, branch };
@@ -474,17 +527,32 @@ async function discoverSource(options, interactive) {
 	const currentCheckout = await isCheckout(process.cwd());
 	if (currentCheckout && !options.dir && !options.repo) {
 		let useCurrent = true;
-		if (interactive) {
-			info('This directory is a Kuva checkout.');
-			useCurrent = await askConfirm(`Use ${process.cwd()} as the install directory?`, true);
+		if (interactive && !options.update) {
+			if (await isConfigured(process.cwd())) {
+				useCurrent = true;
+			} else {
+				info('This directory is a Kuva checkout.');
+				useCurrent = await askConfirm(`Use ${process.cwd()} as the install directory?`, true);
+			}
 		}
 		if (useCurrent) {
 			sourceDir = process.cwd();
-			await assertNotConfigured(sourceDir);
 			installDir = sourceDir;
 			success(`Using the checkout at ${sourceDir}.`);
 			return { sourceDir, installDir, repoUrl, branch };
 		}
+	}
+
+	if (options.update) {
+		installDir = options.dir ? expandPath(options.dir) : path.join(homedir(), 'kuva');
+		if (await isCheckout(installDir)) {
+			success(`Using the existing installation at ${installDir}.`);
+			return { sourceDir: installDir, installDir, repoUrl, branch };
+		}
+		throw new InstallError(
+			`No existing Kuva installation was found at ${installDir}.`,
+			'Use --dir/KUVA_DIR to select the installation, or run without --update to install Kuva.',
+		);
 	}
 
 	let repoInput = options.repo;
@@ -504,11 +572,10 @@ async function discoverSource(options, interactive) {
 	return { sourceDir, installDir, repoUrl, branch };
 }
 
-async function configureSettings(options, interactive) {
+async function configureSettings(options, interactive, source) {
 	currentStep = 'Configuring settings';
 	step(2, TOTAL_STEPS, 'Configuring settings');
 
-	const source = await discoverSource(options, interactive);
 	await checkDisk(source.installDir);
 
 	let port = options.port === null ? DEFAULT_PORT : portValue(options.port);
@@ -681,9 +748,9 @@ async function writeConfiguration(settings) {
 	success(`Configuration saved to ${envPath} (mode 600).`);
 }
 
-async function validateConfiguration(settings) {
+async function validateConfiguration(settings, stepNumber = 6, totalSteps = TOTAL_STEPS) {
 	currentStep = 'Validating configuration';
-	step(6, TOTAL_STEPS, 'Validating configuration');
+	step(stepNumber, totalSteps, 'Validating configuration');
 
 	const contents = await readFile(settings.envPath, 'utf8');
 	for (const key of ['POSTGRES_PASSWORD', 'SESSION_SECRET', 'BASE_URL', 'WEB_ORIGIN', 'APP_PORT']) {
@@ -758,14 +825,119 @@ async function runCommand(command, args, options = {}) {
 	});
 }
 
-async function buildImages(settings) {
+async function updateSource(settings, interactive) {
+	currentStep = 'Updating source';
+	step(3, UPDATE_STEPS, 'Updating source');
+
+	if (!isGitCheckout(settings.installDir)) {
+		info('The installation is not a Git checkout; using the current source files.');
+		return true;
+	}
+
+	const changes = commandOutput('git', ['status', '--porcelain'], settings.installDir);
+	if (changes) {
+		warn('Local changes detected; skipping git pull. The update will use the current checkout.');
+		return true;
+	}
+
+	const upstream = commandOutput(
+		'git',
+		['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'],
+		settings.installDir,
+	);
+	if (!upstream) {
+		warn('No Git upstream is configured; skipping git pull.');
+		return true;
+	}
+
+	try {
+		await runCommand('git', ['pull', '--ff-only'], {
+			cwd: settings.installDir,
+			label: 'git pull',
+			env: { ...process.env, GIT_TERMINAL_PROMPT: interactive ? '1' : '0' },
+		});
+		success('Source updated.');
+	} catch (error) {
+		if (interrupted) throw error;
+		warn(
+			`Could not update the source automatically: ${
+				error instanceof Error ? error.message : String(error)
+			}`,
+		);
+		if (interactive) {
+			const proceed = await askConfirm('Continue the update with the current checkout?', true);
+			if (!proceed) {
+				console.log('Update cancelled. Nothing was changed.');
+				return false;
+			}
+		} else {
+			warn('Continuing with the current checkout.');
+		}
+	}
+	return true;
+}
+
+async function updateInstallation(options, source, interactive) {
+	currentStep = 'Preparing the update';
+	const envPath = path.join(source.installDir, '.env');
+	let contents;
+	try {
+		contents = await readFile(envPath, 'utf8');
+	} catch {
+		throw new InstallError(
+			`No configuration was found at ${envPath}.`,
+			'Run without --update to install Kuva.',
+		);
+	}
+
+	const appPort = envFileValue(contents, 'APP_PORT');
+	const port = portFromBinding(appPort, DEFAULT_PORT);
+	const publicUrl = envFileValue(contents, 'BASE_URL') ?? `http://localhost:${port}`;
+	const settings = {
+		...source,
+		envPath,
+		port,
+		publicUrl,
+		start: true,
+		timeout: timeoutValue(options.timeout ?? DEFAULT_TIMEOUT),
+	};
+
+	step(2, UPDATE_STEPS, 'Reviewing the update plan');
+	await checkDisk(settings.installDir);
+	note('Install', settings.installDir);
+	note('Config', `${settings.envPath} (preserved)`);
+	note('Public URL', settings.publicUrl);
+	note('Port', String(settings.port));
+	note('Source', isGitCheckout(settings.installDir) ? 'Git checkout' : 'local files');
+	if (options.port !== null || options.url !== null) {
+		warn('--port and --url are ignored during an update; the existing .env is preserved.');
+	}
+
+	if (interactive) {
+		const proceed = await askConfirm('Proceed with this update?', true);
+		if (!proceed) {
+			console.log('Update cancelled. Nothing was changed.');
+			return 0;
+		}
+	}
+
+	if (!(await updateSource(settings, interactive))) return 0;
+	await validateConfiguration(settings, 4, UPDATE_STEPS);
+	await buildImages(settings, 5, UPDATE_STEPS);
+	await startServices(settings, 6, UPDATE_STEPS);
+	await verifyInstallation(settings, 7, UPDATE_STEPS);
+	printUpdateSuccess(settings);
+	return 0;
+}
+
+async function buildImages(settings, stepNumber = 7, totalSteps = TOTAL_STEPS) {
 	if (!settings.start) {
-		skipStep(7, TOTAL_STEPS, 'Building images');
+		skipStep(stepNumber, totalSteps, 'Building images');
 		return;
 	}
 
 	currentStep = 'Building images';
-	step(7, TOTAL_STEPS, 'Building images');
+	step(stepNumber, totalSteps, 'Building images');
 	info('The first build pulls dependencies and can take several minutes.');
 	const started = Date.now();
 
@@ -784,14 +956,14 @@ async function buildImages(settings) {
 	success(`Images built in ${Math.round((Date.now() - started) / 1000)}s.`);
 }
 
-async function startServices(settings) {
+async function startServices(settings, stepNumber = 8, totalSteps = TOTAL_STEPS) {
 	if (!settings.start) {
-		skipStep(8, TOTAL_STEPS, 'Starting services');
+		skipStep(stepNumber, totalSteps, 'Starting services');
 		return;
 	}
 
 	currentStep = 'Starting services';
-	step(8, TOTAL_STEPS, 'Starting services');
+	step(stepNumber, totalSteps, 'Starting services');
 	try {
 		await runCommand('docker', ['compose', 'up', '-d'], {
 			cwd: settings.installDir,
@@ -843,9 +1015,9 @@ async function checkEndpoint(localUrl, endpoint, label) {
 	}
 }
 
-async function verifyInstallation(settings) {
+async function verifyInstallation(settings, stepNumber = 9, totalSteps = TOTAL_STEPS) {
 	currentStep = 'Verifying the installation';
-	step(9, TOTAL_STEPS, 'Verifying the installation');
+	step(stepNumber, totalSteps, 'Verifying the installation');
 	const localUrl = `http://127.0.0.1:${settings.port}`;
 	info(`Waiting up to ${settings.timeout}s for the API health endpoint...`);
 
@@ -892,6 +1064,14 @@ async function verifyInstallation(settings) {
 	}
 }
 
+function printManage(settings) {
+	console.log(`  ${paint('bold', 'Manage')}`);
+	muted(`Logs:    cd ${shellQuote(settings.installDir)} && docker compose logs -f`);
+	muted(`Status:  cd ${shellQuote(settings.installDir)} && docker compose ps`);
+	muted(`Stop:    cd ${shellQuote(settings.installDir)} && docker compose down`);
+	muted(`Update:  cd ${shellQuote(settings.installDir)} && ./install.sh --update`);
+}
+
 function printSuccess(settings) {
 	blank();
 	console.log(`  ${paint('green', '✔')} ${paint('bold', `${APP_NAME} is ready.`)}`);
@@ -913,15 +1093,24 @@ function printSuccess(settings) {
 		muted('3. Put a TLS-terminating proxy in front before exposing Kuva publicly.');
 	}
 	blank();
-	console.log(`  ${paint('bold', 'Manage')}`);
-	muted(`Logs:    cd ${shellQuote(settings.installDir)} && docker compose logs -f`);
-	muted(`Status:  cd ${shellQuote(settings.installDir)} && docker compose ps`);
-	muted(`Stop:    cd ${shellQuote(settings.installDir)} && docker compose down`);
-	muted(
-		`Update:  cd ${shellQuote(settings.installDir)} && git pull && docker compose up -d --build`,
-	);
+	printManage(settings);
 	blank();
 	muted(`Back up ${settings.envPath} and the kuva-postgres and kuva-uploads volumes.`);
+	blank();
+}
+
+function printUpdateSuccess(settings) {
+	blank();
+	console.log(`  ${paint('green', '✔')} ${paint('bold', 'Kuva update complete.')}`);
+	blank();
+	note('App', settings.publicUrl);
+	note('Docs', `${settings.publicUrl}/api/docs`);
+	note('Install', settings.installDir);
+	note('Config', `${settings.envPath} (preserved)`);
+	blank();
+	printManage(settings);
+	blank();
+	muted('The existing .env and data volumes were preserved.');
 	blank();
 }
 
@@ -954,6 +1143,12 @@ async function main() {
 	if (options.branch !== null && !options.branch.trim()) {
 		throw new InstallError('The branch name cannot be empty.');
 	}
+	if (options.update && !options.start) {
+		throw new InstallError(
+			'--no-start cannot be used with --update.',
+			'Remove --no-start to rebuild and restart the existing installation.',
+		);
+	}
 
 	const hasTty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
 	const interactive = !options.yes && (options.interactive || hasTty);
@@ -965,8 +1160,48 @@ async function main() {
 	}
 
 	banner();
-	await checkPrerequisites(options);
-	const settings = await configureSettings(options, interactive);
+	const existingCandidate = await findExistingInstallation(options);
+	const candidateConfigured = existingCandidate ? await isConfigured(existingCandidate) : false;
+	await checkPrerequisites(options, candidateConfigured ? UPDATE_STEPS : TOTAL_STEPS);
+
+	currentStep = 'Detecting the installation';
+	const source = await discoverSource(options, interactive);
+	const installed = await isConfigured(source.installDir);
+
+	if (installed) {
+		if (!options.start) {
+			throw new InstallError(
+				'--no-start cannot be used with an update.',
+				'Remove --no-start to rebuild and restart the existing installation.',
+			);
+		}
+		if (!options.update) {
+			if (!interactive) {
+				throw new InstallError(
+					`An installation already exists at ${source.installDir}.`,
+					'Run with --update to update it, or choose another directory with --dir/KUVA_DIR.',
+				);
+			}
+			const shouldUpdate = await askConfirm(
+				`Kuva is already installed at ${source.installDir}. Update it in place?`,
+				true,
+			);
+			if (!shouldUpdate) {
+				console.log('Update cancelled. Nothing was changed.');
+				return 0;
+			}
+		}
+		return await updateInstallation(options, source, interactive);
+	}
+
+	if (options.update) {
+		throw new InstallError(
+			`No existing Kuva installation was found at ${source.installDir}.`,
+			'Run without --update to install, or point --dir/KUVA_DIR at an installation containing .env.',
+		);
+	}
+
+	const settings = await configureSettings(options, interactive, source);
 	if (!settings) return 0;
 	settings.timeout = timeoutValue(options.timeout ?? DEFAULT_TIMEOUT);
 	printPlan(settings);
