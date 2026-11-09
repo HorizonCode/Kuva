@@ -47,6 +47,7 @@ import {
 const APP_NAME = 'Kuva';
 const DEFAULT_PORT = 3001;
 const DEFAULT_BRANCH = 'main';
+const DEFAULT_REPO = 'HorizonCode/Kuva';
 const DEFAULT_TIMEOUT = 300;
 const TOTAL_STEPS = 9;
 const INSTALLER_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -76,7 +77,7 @@ Usage:
 
 Options:
   --dir PATH       Install directory (default: $HOME/kuva for remote installs)
-  --repo URL       Repository URL or GitHub owner/repo
+  --repo URL       Repository URL or GitHub owner/repo (default: HorizonCode/Kuva)
   --branch NAME    Branch or tag to install (default: main)
   --port PORT      Public port for the Caddy proxy (default: 3001)
   --url URL        Public HTTP(S) origin, for example https://kuva.example.com
@@ -89,13 +90,17 @@ Options:
 
 Environment:
   KUVA_DIR         Same as --dir
-  KUVA_REPO        GitHub owner/repo, or a full git clone URL
+  KUVA_REPO        GitHub owner/repo or clone URL (default: HorizonCode/Kuva)
   KUVA_REPO_URL    Full git clone URL (overrides KUVA_REPO)
   KUVA_BRANCH      Same as --branch
   KUVA_PORT        Same as --port
   KUVA_URL         Same as --url
   KUVA_TIMEOUT     Same as --timeout
   KUVA_SOURCE_DIR  Use an existing checkout instead of cloning
+
+Remote installs default to https://github.com/HorizonCode/Kuva.git. The
+repository is currently private; clone it with access and run this from the
+checkout. The curl bootstrap works once it is public.
 
 The installer refuses to overwrite an existing .env. The generated file is
 mode 600 and its generated secrets are never printed.`);
@@ -312,9 +317,10 @@ async function askConfirm(message, defaultValue = true) {
 	return confirm({ message, default: defaultValue, theme: promptTheme });
 }
 
-async function askRepo() {
+async function askRepo(defaultValue) {
 	return askInput({
 		message: 'Repository (owner/repo or git URL)',
+		default: defaultValue,
 		validate: (value) => (String(value).trim() ? true : 'A repository is required.'),
 	});
 }
@@ -483,16 +489,7 @@ async function discoverSource(options, interactive) {
 
 	let repoInput = options.repo;
 	if (!repoInput) {
-		if (!interactive) {
-			throw new InstallError(
-				'Set KUVA_REPO=owner/repo (or use --repo) when installing remotely.',
-				'Run the installer from a checkout, or provide the repository explicitly.',
-			);
-		}
-		while (!repoInput) {
-			repoInput = await askRepo();
-			if (!String(repoInput).trim()) warn('A repository is required.');
-		}
+		repoInput = interactive ? await askRepo(DEFAULT_REPO) : DEFAULT_REPO;
 	}
 	repoUrl = normalizeRepo(repoInput);
 
@@ -619,7 +616,7 @@ async function prepareSource(settings) {
 			} catch {
 				throw new InstallError(
 					`Could not clone ${settings.repoUrl} (branch ${settings.branch}).`,
-					'Check the repository and branch names, then try again.',
+					'Check repository access and the branch name. For private repositories, authenticate git or clone it manually and use --source-dir.',
 				);
 			}
 			settings.sourceDir = await realpath(settings.installDir);

@@ -3,6 +3,7 @@ set -Eeuo pipefail
 
 APP_NAME="Kuva"
 DEFAULT_BRANCH="main"
+DEFAULT_REPO="HorizonCode/Kuva"
 DEFAULT_DIR="${HOME}/kuva"
 INSTALLER_VERSION="20.17"
 
@@ -65,13 +66,13 @@ starts the stack and verifies the health endpoint.
 
 Usage:
   ./install.sh
-  KUVA_REPO=owner/repo ./install.sh
-  curl -fsSL https://raw.githubusercontent.com/OWNER/kuva/main/install.sh | KUVA_REPO=OWNER/kuva bash
-  curl -fsSL https://raw.githubusercontent.com/OWNER/kuva/main/install.sh | bash -s -- --yes --url https://kuva.example.com
+  KUVA_REPO=owner/fork ./install.sh
+  curl -fsSL https://raw.githubusercontent.com/HorizonCode/Kuva/main/install.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/HorizonCode/Kuva/main/install.sh | bash -s -- --yes --url https://kuva.example.com
 
 Options:
   --dir PATH       Install directory (default: $HOME/kuva)
-  --repo URL       Repository URL or GitHub owner/repo
+  --repo URL       Repository URL or GitHub owner/repo (default: HorizonCode/Kuva)
   --branch NAME    Branch or tag to install (default: main)
   --port PORT      Public port for the Caddy proxy (default: 3001)
   --url URL        Public HTTP(S) origin, for example https://kuva.example.com
@@ -84,7 +85,7 @@ Options:
 
 Environment:
   KUVA_DIR         Same as --dir
-  KUVA_REPO        GitHub owner/repo, or a full git clone URL
+  KUVA_REPO        GitHub owner/repo or clone URL (default: HorizonCode/Kuva)
   KUVA_REPO_URL    Full git clone URL (overrides KUVA_REPO)
   KUVA_BRANCH      Same as --branch
   KUVA_PORT        Same as --port
@@ -94,6 +95,9 @@ Environment:
 
 Node.js 20.17+, 22.13+ or 23.5+ and npm are required. The bootstrap installs
 the installer's Inquirer dependency into scripts/installer on first run.
+Remote installs default to https://github.com/HorizonCode/Kuva.git. The
+repository is currently private; clone it with access and run ./install.sh
+from the checkout. The curl commands work once it is public.
 EOF
 }
 
@@ -106,13 +110,13 @@ open_tty() {
 }
 
 prompt_repo() {
-	if [ -z "$TTY_FD" ]; then
-		die "Set KUVA_REPO=owner/repo (or use --repo) when installing remotely."
-	fi
-	while [ -z "$REPO_INPUT" ]; do
-		printf '  %s◆%s Repository (owner/repo or git URL): ' "$MAUVE" "$RESET" >&3
-		IFS= read -r -u 3 REPO_INPUT || REPO_INPUT=""
-	done
+	if [ -n "$REPO_INPUT" ]; then return; fi
+	REPO_INPUT="$DEFAULT_REPO"
+	if [ -z "$TTY_FD" ]; then return; fi
+	local answer=""
+	printf '  %s◆%s Repository [%s]: ' "$MAUVE" "$RESET" "$REPO_INPUT" >&3
+	IFS= read -r -u 3 answer || answer=""
+	if [ -n "$answer" ]; then REPO_INPUT="$answer"; fi
 }
 
 prompt_dir() {
@@ -294,7 +298,7 @@ if [ "$ASSUME_YES" -ne 1 ]; then
 	prompt_repo
 fi
 if [ -z "$REPO_INPUT" ]; then
-	die "Set KUVA_REPO=owner/repo (or use --repo) when installing remotely."
+	REPO_INPUT="$DEFAULT_REPO"
 fi
 
 INSTALL_DIR="$(expand_dir "$INSTALL_DIR")"
@@ -319,7 +323,7 @@ if [ -z "$SOURCE_DIR" ]; then
 		mkdir -p "$(dirname "$INSTALL_DIR")"
 		info "Cloning $REPO_URL (branch $BRANCH)..."
 		if ! GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$INSTALL_DIR"; then
-			die "Could not clone $REPO_URL (branch $BRANCH). Check the repository and branch names."
+			die "Could not clone $REPO_URL (branch $BRANCH). Check repository access and the branch name, or clone it manually and use --source-dir."
 		fi
 	fi
 	SOURCE_DIR="$INSTALL_DIR"

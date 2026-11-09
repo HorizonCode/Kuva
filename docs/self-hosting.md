@@ -15,25 +15,27 @@ This is the long-form deployment guide: requirements, the guided installer, the 
 
 The installer is a Node.js application using Inquirer for prompts. `install.sh` is a small curl-friendly bootstrap that downloads or finds the source, installs the installer's prompt dependency, and hands off to the Node flow. It walks through nine numbered steps: prerequisites, settings, a review, source download, `.env` generation, validation, image build, startup and health verification.
 
-From a checkout of the repository on a machine with Docker, Docker Compose v2, `git`, `curl`, Node.js 20.17+ and npm:
+On a machine with Docker, Docker Compose v2, `git`, `curl`, Node.js 20.17+ and npm, clone the repository with an account that has access and run the installer:
 
 ```bash
+git clone https://github.com/HorizonCode/Kuva.git
+cd Kuva
 ./install.sh
 ```
 
 The installer offers to use the checkout it is running from. Press Enter to accept that directory, port `3001` and `http://localhost:3001`.
 
-The one-line bootstrap works without a checkout. Replace `OWNER` with the repository owner:
+The repository is currently private, so the one-line bootstrap cannot fetch the raw script anonymously. Once it is public, the bootstrap works without a checkout:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/OWNER/kuva/main/install.sh | KUVA_REPO=OWNER/kuva bash
+curl -fsSL https://raw.githubusercontent.com/HorizonCode/Kuva/main/install.sh | bash
 ```
 
 When the script is piped, the bootstrap reopens the terminal so the Inquirer prompts still work. For an unattended remote install:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/OWNER/kuva/main/install.sh | \
-  KUVA_REPO=OWNER/kuva bash -s -- --yes --url https://kuva.example.com
+curl -fsSL https://raw.githubusercontent.com/HorizonCode/Kuva/main/install.sh | \
+  bash -s -- --yes --url https://kuva.example.com
 ```
 
 The installer stops with an explanation if a step fails and never overwrites an existing `.env`. If an earlier run stopped after cloning, re-running with the same directory and repository continues from that checkout.
@@ -44,21 +46,21 @@ For unattended installs, pass `--yes` and supply the settings as flags or enviro
 ./install.sh --yes --url https://kuva.example.com
 ```
 
-| Option             | Environment       | Description                                                         |
-| ------------------ | ----------------- | ------------------------------------------------------------------- |
-| `--dir PATH`       | `KUVA_DIR`        | Install directory (default `$HOME/kuva`).                           |
-| `--repo URL`       | `KUVA_REPO`       | Git clone URL or GitHub `owner/repo`. Required for remote installs. |
-| `--branch NAME`    | `KUVA_BRANCH`     | Branch or tag to install (default `main`).                          |
-| `--port PORT`      | `KUVA_PORT`       | Public port for the Caddy proxy (default `3001`).                   |
-| `--url URL`        | `KUVA_URL`        | Public HTTP(S) origin used for links and Open Graph tags.           |
-| `--timeout SECS`   | `KUVA_TIMEOUT`    | Seconds to wait for a healthy install (default `300`).              |
-| `--source-dir DIR` | `KUVA_SOURCE_DIR` | Use an existing checkout instead of cloning.                        |
-| `--no-start`       | —                 | Write `.env` without building or starting containers.               |
-| `-y`, `--yes`      | —                 | Unattended mode; never prompt.                                      |
-| `--interactive`    | —                 | Force prompts even when stdout is redirected.                       |
-| `-h`, `--help`     | —                 | Show every option.                                                  |
+| Option             | Environment       | Description                                                        |
+| ------------------ | ----------------- | ------------------------------------------------------------------ |
+| `--dir PATH`       | `KUVA_DIR`        | Install directory (default `$HOME/kuva`).                          |
+| `--repo URL`       | `KUVA_REPO`       | Git clone URL or GitHub `owner/repo` (default `HorizonCode/Kuva`). |
+| `--branch NAME`    | `KUVA_BRANCH`     | Branch or tag to install (default `main`).                         |
+| `--port PORT`      | `KUVA_PORT`       | Public port for the Caddy proxy (default `3001`).                  |
+| `--url URL`        | `KUVA_URL`        | Public HTTP(S) origin used for links and Open Graph tags.          |
+| `--timeout SECS`   | `KUVA_TIMEOUT`    | Seconds to wait for a healthy install (default `300`).             |
+| `--source-dir DIR` | `KUVA_SOURCE_DIR` | Use an existing checkout instead of cloning.                       |
+| `--no-start`       | —                 | Write `.env` without building or starting containers.              |
+| `-y`, `--yes`      | —                 | Unattended mode; never prompt.                                     |
+| `--interactive`    | —                 | Force prompts even when stdout is redirected.                      |
+| `-h`, `--help`     | —                 | Show every option.                                                 |
 
-`KUVA_REPO_URL` is also accepted as a full clone URL and overrides `KUVA_REPO`. Running `./install.sh` from an existing checkout configures that checkout; `KUVA_SOURCE_DIR=/path` selects one explicitly. The bootstrap installs `@inquirer/prompts` into `scripts/installer/node_modules` on first use. The generated `.env` is mode 600, contains a generated database password and session secret, and is never printed.
+`KUVA_REPO_URL` is also accepted as a full clone URL and overrides `KUVA_REPO`. Remote installs default to `HorizonCode/Kuva`; use `--repo` or `KUVA_REPO` to install a fork. Running `./install.sh` from an existing checkout configures that checkout; `KUVA_SOURCE_DIR=/path` selects one explicitly. The bootstrap installs `@inquirer/prompts` into `scripts/installer/node_modules` on first use. The generated `.env` is mode 600, contains a generated database password and session secret, and is never printed.
 
 ## Quick start with Docker
 

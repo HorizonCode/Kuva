@@ -35,25 +35,27 @@ The stack is a single Docker Compose deployment: Caddy, SvelteKit, Elysia, Postg
 
 ## Quick start
 
-You need Docker with Compose v2, `git`, `curl` and Node.js 20.17+ (with npm) on Linux, macOS or WSL. Run this from a checkout of the repository:
+You need Docker with Compose v2, `git`, `curl` and Node.js 20.17+ (with npm) on Linux, macOS or WSL. Clone the repository with an account that has access, then run the installer:
 
 ```bash
+git clone https://github.com/HorizonCode/Kuva.git
+cd Kuva
 ./install.sh
 ```
 
 `install.sh` bootstraps a Node.js installer with Inquirer prompts. The installer offers to use the checkout you are in, writes a `.env`, builds the images and waits for the API. Press Enter through the prompts to keep the defaults: port `3001` and public URL `http://localhost:3001`.
 
-To install without a checkout, use the one-line curl bootstrap. Replace `OWNER` with the repository owner:
+The repository is currently private, so the raw bootstrap URL is not anonymously accessible. Once it is public, the one-line install is:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/OWNER/kuva/main/install.sh | KUVA_REPO=OWNER/kuva bash
+curl -fsSL https://raw.githubusercontent.com/HorizonCode/Kuva/main/install.sh | bash
 ```
 
 The bootstrap reopens the terminal for prompts when the script is piped. For an unattended remote install:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/OWNER/kuva/main/install.sh | \
-  KUVA_REPO=OWNER/kuva bash -s -- --yes --url https://kuva.example.com
+curl -fsSL https://raw.githubusercontent.com/HorizonCode/Kuva/main/install.sh | \
+  bash -s -- --yes --url https://kuva.example.com
 ```
 
 For an unattended install:
