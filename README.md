@@ -145,3 +145,7 @@ The web app and API are at `http://localhost:3001`; Vite proxies API and WebSock
 Kuva hashes passwords with Argon2id, stores session and API-key secrets as hashes, scopes every gallery operation to its owner, strips image metadata by default, validates image bytes, and serves arbitrary files as downloads. Password-protected shares are encrypted at rest; one-time shares are claimed atomically. Public share links are capabilities: anyone with the link can open them unless a password or expiry is set.
 
 The detailed threat model is in [development](docs/development.md#security-model). Report security issues through GitHub's private security advisory form, not a public issue.
+
+## License
+
+Kuva is free software licensed under the [GNU General Public License version 3.0](LICENSE) (`GPL-3.0-only`).
