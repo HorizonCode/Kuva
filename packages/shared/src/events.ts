@@ -38,6 +38,8 @@ export const REALTIME_EVENT_SCHEMAS = {
 		'upload.deleted',
 		Type.Object({ id: Type.String(), shortId: Type.String() }),
 	),
+	'upload.trashed': envelope('upload.trashed', uploadPayload),
+	'upload.restored': envelope('upload.restored', uploadPayload),
 	'upload.processing': envelope('upload.processing', uploadPayload),
 	'upload.processed': envelope('upload.processed', uploadPayload),
 	'upload.views': envelope(
@@ -63,6 +65,8 @@ export const RealtimeEventSchema = Type.Union([
 	REALTIME_EVENT_SCHEMAS['upload.created'],
 	REALTIME_EVENT_SCHEMAS['upload.updated'],
 	REALTIME_EVENT_SCHEMAS['upload.deleted'],
+	REALTIME_EVENT_SCHEMAS['upload.trashed'],
+	REALTIME_EVENT_SCHEMAS['upload.restored'],
 	REALTIME_EVENT_SCHEMAS['upload.processing'],
 	REALTIME_EVENT_SCHEMAS['upload.processed'],
 	REALTIME_EVENT_SCHEMAS['upload.views'],

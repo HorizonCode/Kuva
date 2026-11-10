@@ -77,7 +77,7 @@ export function createApp() {
 						title: 'Kuva API',
 						version: '1.0.0',
 						description:
-							'Content hosting API for the Kuva web app, ShareX, XerahS and automation. Accepts images, files, text pastes and short links; uploads use a session cookie or an X-API-Key header.',
+							'Content hosting API for the Kuva web app, ShareX, XerahS and automation. Accepts images, files, text pastes and shared links; uploads use a session cookie or an X-API-Key header.',
 					},
 					tags: [
 						{
@@ -85,12 +85,12 @@ export function createApp() {
 							description: 'Sessions, invitation registration, sign-in and first-run setup',
 						},
 						{ name: 'Uploads', description: 'Images, files, text pastes and gallery management' },
-						{ name: 'Links', description: 'URL shortening and link sharing' },
+						{ name: 'Links', description: 'URL share links and link pages' },
 						{
 							name: 'API keys',
 							description: 'Personal keys and ShareX/XerahS uploader configuration',
 						},
-						{ name: 'Files', description: 'Public image, file, paste and short-link delivery' },
+						{ name: 'Files', description: 'Public image, file, paste and share-page delivery' },
 						{ name: 'Admin', description: 'Administrator-only user and system management' },
 						{ name: 'Instance', description: 'Public instance branding and copy' },
 						{ name: 'Realtime', description: 'Reconnect snapshots for live clients' },

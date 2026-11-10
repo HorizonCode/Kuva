@@ -12,10 +12,7 @@
 
 	const colors = $derived({
 		accent: previewColor(settings.accentColor, DEFAULT_INSTANCE_SETTINGS.accentColor),
-		background: previewColor(
-			settings.backgroundColor,
-			DEFAULT_INSTANCE_SETTINGS.backgroundColor,
-		),
+		background: previewColor(settings.backgroundColor, DEFAULT_INSTANCE_SETTINGS.backgroundColor),
 		surface: previewColor(settings.surfaceColor, DEFAULT_INSTANCE_SETTINGS.surfaceColor),
 		text: previewColor(settings.textColor, DEFAULT_INSTANCE_SETTINGS.textColor),
 	});
@@ -79,7 +76,7 @@
 			style={`color:${colors.text};`}
 		>
 			{settings.description.trim() ||
-				'Images, files, text and short links, hosted on this instance.'}
+				'Images, files, text and share links, hosted on this instance.'}
 		</p>
 		<div
 			class="mx-auto mt-4 flex w-fit max-w-full items-center gap-2 overflow-hidden border px-2.5 py-1.5 text-left"
@@ -90,10 +87,7 @@
 				style={`font-family:${fontStack};`}>Code</span
 			>
 			<span class="h-3 w-px shrink-0 opacity-15" style={`background:${colors.text};`}></span>
-			<code
-				class="min-w-0 truncate text-[9px] leading-5"
-				style={`font-family:${monoFontStack};`}
-			>
+			<code class="min-w-0 truncate text-[9px] leading-5" style={`font-family:${monoFontStack};`}>
 				<span style={`color:${colors.accent};`}>const</span> shared = await upload(file);
 			</code>
 		</div>

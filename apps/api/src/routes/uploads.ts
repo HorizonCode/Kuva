@@ -1,9 +1,11 @@
 import {
 	MAX_BULK_DELETE,
+	MAX_DOWNLOAD_LIMIT,
 	MAX_TEXT_BYTES,
 	MAX_UPLOAD_PAGE_SIZE,
 	MAX_URL_LENGTH,
 	isRecord,
+	type ApiKeyScope,
 	type UploadSource,
 } from '@kuva/shared';
 import { Elysia, t } from 'elysia';
@@ -22,22 +24,40 @@ import { authPlugin } from '../realtime/auth';
 import type { RealtimeHub } from '@kuva/lib';
 import type { SystemStatsBroadcaster } from '../services/stats';
 import {
-	deleteUploadForActor,
 	deleteUploadWithToken,
-	deleteUploadsForActor,
+	emptyTrashForActor,
 	findUploadById,
 	listUploads,
+	purgeUploadForActor,
+	restoreUploadForActor,
 	saveFileUpload,
 	saveLinkUpload,
 	saveTextUpload,
 	saveUpload,
-	updateUploadName,
+	trashUploadForActor,
+	trashUploadsForActor,
+	updateUpload,
 } from '../services/uploads';
 
 export interface UploadRouteDeps {
 	hub: RealtimeHub;
 	stats: SystemStatsBroadcaster;
 	limiter: RateLimiter;
+}
+
+const uploadAuthPlugin = new Elysia({ name: 'kuva-upload-auth' }).macro({
+	kuvaUploadAuth: {
+		async resolve({ request }) {
+			const principal = await authenticateUpload(request, readSessionTokenFromRequest(request));
+			return { user: principal.user, apiKeyScopes: principal.scopes };
+		},
+	},
+});
+
+function requireScope(scopes: readonly ApiKeyScope[], scope: ApiKeyScope): void {
+	if (!scopes.includes(scope)) {
+		throw forbidden(`This API key cannot ${scope === 'read' ? 'read the library' : scope}.`);
+	}
 }
 
 function readSource(request: Request, authenticatedWithSession: boolean): UploadSource {
@@ -51,13 +71,17 @@ function readSource(request: Request, authenticatedWithSession: boolean): Upload
 function readShareOptions(request: Request): {
 	password?: string;
 	deleteOnRead: boolean;
+	previewDisabled: boolean;
 	expiresAt: Date | undefined;
+	maxDownloads?: number;
 } {
 	const rawPassword = request.headers.get('x-kuva-share-password');
 	const password = rawPassword || undefined;
 	if (password) validatePassword(password);
 	const rawDelete = request.headers.get('x-kuva-delete-on-read')?.trim().toLowerCase();
+	const rawNoPreview = request.headers.get('x-kuva-no-preview')?.trim().toLowerCase();
 	const rawExpiry = request.headers.get('x-kuva-expires-at')?.trim();
+	const rawMaxDownloads = request.headers.get('x-kuva-max-downloads')?.trim();
 	let expiresAt: Date | undefined;
 	if (rawExpiry) {
 		const parsed = new Date(rawExpiry);
@@ -73,11 +97,45 @@ function readShareOptions(request: Request): {
 		}
 		expiresAt = parsed;
 	}
+	let maxDownloads: number | undefined;
+	if (rawMaxDownloads) {
+		if (!/^\d+$/.test(rawMaxDownloads)) {
+			throw new ApiError(
+				422,
+				`X-Kuva-Max-Downloads must be an integer between 1 and ${MAX_DOWNLOAD_LIMIT}.`,
+				'validation_error',
+			);
+		}
+		const parsed = Number(rawMaxDownloads);
+		if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_DOWNLOAD_LIMIT) {
+			throw new ApiError(
+				422,
+				`X-Kuva-Max-Downloads must be an integer between 1 and ${MAX_DOWNLOAD_LIMIT}.`,
+				'validation_error',
+			);
+		}
+		maxDownloads = parsed;
+	}
 	return {
 		password,
 		deleteOnRead: rawDelete === '1' || rawDelete === 'true',
+		previewDisabled: rawNoPreview === '1' || rawNoPreview === 'true',
 		expiresAt,
+		maxDownloads,
 	};
+}
+
+function readUpdateExpiry(value: string | null | undefined): Date | null | undefined {
+	if (value === undefined) return undefined;
+	if (value === null) return null;
+	const parsed = new Date(value);
+	if (Number.isNaN(parsed.getTime())) {
+		throw new ApiError(422, 'expiresAt must be an ISO 8601 date and time.', 'validation_error');
+	}
+	if (parsed.getTime() <= Date.now()) {
+		throw new ApiError(422, 'Expiry must be in the future.', 'validation_error');
+	}
+	return parsed;
 }
 
 function assertUploadRate(
@@ -215,25 +273,29 @@ function deletionPage(): Response {
 
 export function createUploadRoutes(deps: UploadRouteDeps) {
 	return new Elysia({ name: 'kuva-upload-routes' })
+		.use(uploadAuthPlugin)
 		.use(authPlugin)
 		.get(
 			'/api/uploads',
-			async ({ user, query }) => {
+			async ({ user, query, apiKeyScopes }) => {
+				requireScope(apiKeyScopes, 'read');
 				return listUploads(user.id, {
 					search: query.search,
 					kind: query.kind,
+					trash: query.trash,
 					limit: query.limit,
 					offset: query.offset,
 				});
 			},
 			{
-				kuvaAuth: true,
+				kuvaUploadAuth: true,
 				detail: { tags: ['Uploads'], summary: 'List uploads' },
 				query: t.Object({
 					search: t.Optional(t.String({ maxLength: 120 })),
 					kind: t.Optional(
 						t.Union([t.Literal('image'), t.Literal('file'), t.Literal('text'), t.Literal('link')]),
 					),
+					trash: t.Optional(t.Boolean()),
 					limit: t.Optional(t.Number({ minimum: 1, maximum: MAX_UPLOAD_PAGE_SIZE })),
 					offset: t.Optional(t.Number({ minimum: 0 })),
 				}),
@@ -241,60 +303,128 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 		)
 		.get(
 			'/api/uploads/:id',
-			async ({ user, params }) => {
+			async ({ user, params, apiKeyScopes }) => {
+				requireScope(apiKeyScopes, 'read');
 				const row = await findUploadById(params.id);
 				if (!row) throw notFound('Upload not found.');
 				if (user.role !== 'admin' && row.userId !== user.id) throw forbidden();
 				return toUploadDTO(row, config.baseUrl);
 			},
 			{
-				kuvaAuth: true,
+				kuvaUploadAuth: true,
 				detail: { tags: ['Uploads'], summary: 'Get an upload' },
 				params: t.Object({ id: t.String() }),
 			},
 		)
 		.patch(
 			'/api/uploads/:id',
-			async ({ user, params, body }) => {
-				return updateUploadName(params.id, body.name, user, deps);
+			async ({ user, params, body, apiKeyScopes }) => {
+				requireScope(apiKeyScopes, 'upload');
+				return updateUpload(
+					params.id,
+					{
+						name: body.name,
+						shareDisabled: body.shareDisabled,
+						previewDisabled: body.previewDisabled,
+						expiresAt: readUpdateExpiry(body.expiresAt),
+						sharePassword: body.sharePassword,
+						currentSharePassword: body.currentSharePassword,
+						maxDownloads: body.maxDownloads,
+					},
+					user,
+					deps,
+				);
 			},
 			{
-				kuvaAuth: true,
-				detail: { tags: ['Uploads'], summary: 'Rename an upload' },
+				kuvaUploadAuth: true,
+				detail: { tags: ['Uploads'], summary: 'Update an upload and its share settings' },
 				params: t.Object({ id: t.String() }),
-				body: t.Object({ name: t.String({ minLength: 1, maxLength: 180 }) }),
+				body: t.Object({
+					name: t.Optional(t.String({ minLength: 1, maxLength: 180 })),
+					shareDisabled: t.Optional(t.Boolean()),
+					previewDisabled: t.Optional(t.Boolean()),
+					expiresAt: t.Optional(t.Union([t.String({ maxLength: 64 }), t.Null()])),
+					sharePassword: t.Optional(
+						t.Union([t.String({ minLength: 8, maxLength: 200 }), t.Null()]),
+					),
+					currentSharePassword: t.Optional(t.String({ maxLength: 200 })),
+					maxDownloads: t.Optional(
+						t.Union([t.Integer({ minimum: 1, maximum: MAX_DOWNLOAD_LIMIT }), t.Null()]),
+					),
+				}),
 			},
 		)
 		.delete(
 			'/api/uploads/:id',
-			async ({ user, params }) => {
-				const deleted = await deleteUploadForActor(params.id, user, deps);
+			async ({ user, params, apiKeyScopes }) => {
+				requireScope(apiKeyScopes, 'delete');
+				const deleted = await trashUploadForActor(params.id, user, deps);
 				return { ok: true, id: deleted.id };
 			},
 			{
-				kuvaAuth: true,
-				detail: { tags: ['Uploads'], summary: 'Delete an upload' },
+				kuvaUploadAuth: true,
+				detail: { tags: ['Uploads'], summary: 'Move an upload to trash' },
+				params: t.Object({ id: t.String() }),
+			},
+		)
+		.post(
+			'/api/uploads/:id/restore',
+			async ({ user, params, apiKeyScopes }) => {
+				requireScope(apiKeyScopes, 'upload');
+				const restored = await restoreUploadForActor(params.id, user, deps);
+				return toUploadDTO(restored, config.baseUrl);
+			},
+			{
+				kuvaUploadAuth: true,
+				detail: { tags: ['Uploads'], summary: 'Restore an upload from trash' },
+				params: t.Object({ id: t.String() }),
+			},
+		)
+		.delete(
+			'/api/uploads/:id/permanent',
+			async ({ user, params, apiKeyScopes }) => {
+				requireScope(apiKeyScopes, 'delete');
+				const deleted = await purgeUploadForActor(params.id, user, deps);
+				return { ok: true, id: deleted.id };
+			},
+			{
+				kuvaUploadAuth: true,
+				detail: { tags: ['Uploads'], summary: 'Permanently delete a trashed upload' },
 				params: t.Object({ id: t.String() }),
 			},
 		)
 		.post(
 			'/api/uploads/bulk-delete',
-			async ({ user, body }) => {
-				const deleted = await deleteUploadsForActor(body.ids, user, deps);
+			async ({ user, body, apiKeyScopes }) => {
+				requireScope(apiKeyScopes, 'delete');
+				const deleted = await trashUploadsForActor(body.ids, user, deps);
 				return { deleted: deleted.length, ids: deleted.map((row) => row.id) };
 			},
 			{
-				kuvaAuth: true,
-				detail: { tags: ['Uploads'], summary: 'Delete multiple uploads' },
+				kuvaUploadAuth: true,
+				detail: { tags: ['Uploads'], summary: 'Move multiple uploads to trash' },
 				body: t.Object({
 					ids: t.Array(t.String(), { minItems: 1, maxItems: MAX_BULK_DELETE }),
 				}),
+			},
+		)
+		.delete(
+			'/api/uploads/trash',
+			async ({ user, apiKeyScopes }) => {
+				requireScope(apiKeyScopes, 'delete');
+				const deleted = await emptyTrashForActor(user, deps);
+				return { deleted: deleted.length };
+			},
+			{
+				kuvaUploadAuth: true,
+				detail: { tags: ['Uploads'], summary: 'Empty the trash' },
 			},
 		)
 		.post(
 			'/api/upload',
 			async ({ body, request, set }) => {
 				const principal = await authenticateUpload(request, readSessionTokenFromRequest(request));
+				requireScope(principal.scopes, 'upload');
 				assertUploadRate(deps, principal.user.id, set);
 
 				const file = body.file;
@@ -333,6 +463,7 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 			'/api/upload/file',
 			async ({ body, request, set }) => {
 				const principal = await authenticateUpload(request, readSessionTokenFromRequest(request));
+				requireScope(principal.scopes, 'upload');
 				assertUploadRate(deps, principal.user.id, set);
 
 				const file = body.file;
@@ -371,6 +502,7 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 			'/api/upload/text',
 			async ({ request, set }) => {
 				const principal = await authenticateUpload(request, readSessionTokenFromRequest(request));
+				requireScope(principal.scopes, 'upload');
 				assertUploadRate(deps, principal.user.id, set);
 
 				const text = await readTextPayload(request);
@@ -390,30 +522,10 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 			{ parse: 'none', detail: { tags: ['Uploads'], summary: 'Create a text paste' } },
 		)
 		.post(
-			'/api/shorten',
-			async ({ request, set }) => {
-				const principal = await authenticateUpload(request, readSessionTokenFromRequest(request));
-				assertUploadRate(deps, principal.user.id, set);
-
-				const share = readShareOptions(request);
-				const result = await saveLinkUpload(
-					{
-						user: principal.user,
-						url: await readUrlPayload(request),
-						source: readSource(request, principal.method === 'session'),
-						...share,
-					},
-					deps,
-				);
-				set.status = 201;
-				return result;
-			},
-			{ parse: 'none', detail: { tags: ['Links'], summary: 'Shorten a URL' } },
-		)
-		.post(
 			'/api/share',
 			async ({ request, set }) => {
 				const principal = await authenticateUpload(request, readSessionTokenFromRequest(request));
+				requireScope(principal.scopes, 'upload');
 				assertUploadRate(deps, principal.user.id, set);
 
 				const share = readShareOptions(request);
@@ -426,13 +538,10 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 					},
 					deps,
 				);
-				// URL sharing services return a page that presents the link.
-				result.upload.url = result.upload.pageUrl;
-				result.url = result.upload.pageUrl;
 				set.status = 201;
 				return result;
 			},
-			{ parse: 'none', detail: { tags: ['Links'], summary: 'Share a URL' } },
+			{ parse: 'none', detail: { tags: ['Links'], summary: 'Create a URL share link' } },
 		)
 		.delete(
 			'/api/upload/:id',
@@ -445,7 +554,7 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 				if (!session) {
 					throw new ApiError(401, 'Provide a delete token or sign in.', 'unauthorized');
 				}
-				const deleted = await deleteUploadForActor(params.id, session.user, deps);
+				const deleted = await trashUploadForActor(params.id, session.user, deps);
 				return { ok: true, id: deleted.id };
 			},
 			{

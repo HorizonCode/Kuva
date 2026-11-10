@@ -95,7 +95,10 @@
 
 <svelte:head>
 	<title>Sign in · {instance.settings.name}</title>
-	<meta name="description" content={`Sign in to your ${instance.settings.name} hosting workspace.`} />
+	<meta
+		name="description"
+		content={`Sign in to your ${instance.settings.name} hosting workspace.`}
+	/>
 </svelte:head>
 
 <div class="grid min-h-screen lg:grid-cols-[1.05fr_1fr]">
@@ -117,17 +120,17 @@
 
 		<div class="relative z-10 max-w-md">
 			<p class="eyebrow">A quiet home for everything you share</p>
-				<h1 class="heading text-text mt-4 text-[clamp(2.5rem,4.6vw,4.25rem)]">
-					{instance.settings.headline}
+			<h1 class="heading text-text mt-4 text-[clamp(2.5rem,4.6vw,4.25rem)]">
+				{instance.settings.headline}
 				<br />
-					<span class="text-mauve">{instance.settings.headlineAccent}</span>
+				<span class="text-mauve">{instance.settings.headlineAccent}</span>
 			</h1>
 			<p class="text-subtext0 mt-5 max-w-sm text-[15px] leading-7">
-					{instance.settings.description}
+				{instance.settings.description}
 			</p>
 
 			<div class="mt-8 grid gap-2.5">
-				{#each [{ icon: ShieldCheck, text: 'Private by default — every upload belongs to you' }, { icon: Radio, text: 'Live updates across every tab and device' }, { icon: FileText, text: 'Images, files, text and short links — one private home' }] as item (item.text)}
+				{#each [{ icon: ShieldCheck, text: 'Private by default — every upload belongs to you' }, { icon: Radio, text: 'Live updates across every tab and device' }, { icon: FileText, text: 'Images, files, text and links — one private home' }] as item (item.text)}
 					{@const Icon = item.icon}
 					<div class="text-subtext0 flex items-center gap-3 text-[13px]">
 						<span

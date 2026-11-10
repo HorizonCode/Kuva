@@ -44,7 +44,6 @@ const webPort = Number(process.env.DEV_WEB_PORT ?? 5173);
 const proxy = {
 	'/api': { target: apiTarget, changeOrigin: true, ws: true },
 	'/t/': { target: apiTarget, changeOrigin: true },
-	'/s/': { target: apiTarget, changeOrigin: true },
 	'/og-card.png': { target: apiTarget, changeOrigin: true },
 	// Page routes are served by SvelteKit; only raw delivery stays on the API.
 	'^/(i|f|p)/[^/]+/raw': { target: apiTarget, changeOrigin: true },

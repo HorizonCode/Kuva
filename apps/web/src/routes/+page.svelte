@@ -49,7 +49,7 @@
 		{
 			icon: Link2,
 			title: 'One link, four formats',
-			description: 'Images, files, text and short links all come back as one clean URL.',
+			description: 'Images, files, text and links all come back as one clean share URL.',
 		},
 		{
 			icon: HardDrive,
@@ -108,7 +108,7 @@
 </svelte:head>
 
 <div class="relative flex min-h-screen flex-col overflow-x-clip">
-	<header class="glass bg-none! border-surface1/30 border-b">
+	<header class="glass border-surface1/30 border-b bg-none!">
 		<div
 			class="mx-auto flex h-16 w-full max-w-[1480px] items-center justify-between px-4 sm:px-6 lg:px-8"
 		>

@@ -1,6 +1,6 @@
 import type { AdminActivityDTO, AdminSystemDTO, AdminUserDTO } from '@kuva/shared';
 import { UPLOAD_KINDS, UPLOAD_SOURCES, UPLOAD_STATUSES } from '@kuva/shared';
-import { desc, eq, sql } from 'drizzle-orm';
+import { desc, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '@kuva/lib';
 import { uploads, users } from '@kuva/lib';
 import { toAdminActivityDTO, toAdminUserDTO } from '../lib/dto';
@@ -19,6 +19,7 @@ export async function listAdminUsers(): Promise<AdminUserDTO[]> {
 		})
 		.from(users)
 		.leftJoin(uploads, eq(uploads.userId, users.id))
+		.where(isNull(uploads.deletedAt))
 		.groupBy(users.id)
 		.orderBy(desc(users.createdAt));
 
@@ -65,9 +66,13 @@ export async function listAdminActivity(
 			})
 			.from(uploads)
 			.innerJoin(users, eq(uploads.userId, users.id))
+			.where(isNull(uploads.deletedAt))
 			.orderBy(desc(uploads.createdAt))
 			.limit(limit),
-		db.select({ total: sql<number>`count(*)::int` }).from(uploads),
+		db
+			.select({ total: sql<number>`count(*)::int` })
+			.from(uploads)
+			.where(isNull(uploads.deletedAt)),
 	]);
 
 	return {

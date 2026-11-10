@@ -1,0 +1,1 @@
+ALTER TABLE "uploads" ADD COLUMN "share_disabled" boolean DEFAULT false NOT NULL;

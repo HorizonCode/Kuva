@@ -25,7 +25,7 @@ import {
 } from '../lib/share-crypto';
 import { readOriginalFile, readThumbnailFile } from '@kuva/lib';
 import type { RealtimeHub } from '@kuva/lib';
-import { consumeUploadOnce, findPublicUploadByShortId } from '../services/uploads';
+import { claimDownload, consumeUploadOnce, findPublicUploadByShortId } from '../services/uploads';
 import {
 	archiveFormat,
 	inspectArchive,
@@ -372,7 +372,9 @@ async function renderSocialCard(
 const socialCardCache = new Map<string, Promise<Blob>>();
 
 function socialCard(kind: SocialCardKind, settings: InstanceSettingsDTO): Promise<Blob> {
-	const logoKey = createHash('sha1').update(settings.logo ?? '').digest('hex');
+	const logoKey = createHash('sha1')
+		.update(settings.logo ?? '')
+		.digest('hex');
 	const cacheKey = `${kind}:${settings.name}:${logoKey}`;
 	let cached = socialCardCache.get(cacheKey);
 	if (!cached) {
@@ -451,6 +453,17 @@ function htmlResponse(body: string, status = 200): Response {
 				"default-src 'none'; img-src * data: blob:; style-src 'self' 'unsafe-inline'; " +
 				"script-src 'self' 'wasm-unsafe-eval'; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self'; " +
 				"base-uri 'none'; form-action 'self'",
+		},
+	});
+}
+
+function shareRedirect(location: string): Response {
+	return new Response(null, {
+		status: 302,
+		headers: {
+			location,
+			'cache-control': 'no-store',
+			'referrer-policy': 'no-referrer',
 		},
 	});
 }
@@ -698,7 +711,7 @@ async function prepareArchiveEntry(
 		return archiveEntryError(404, 'Not found');
 	}
 
-	const key = readUnlockKey(request, upload.shortId);
+	const key = readUnlockKey(request, upload.shortId, upload.passwordSalt);
 	if (isProtected(upload) && !key) return archiveEntryError(401, 'Password required');
 	if (upload.sizeBytes > ARCHIVE_PREVIEW_MAX_BYTES) {
 		return archiveEntryError(413, 'This archive is too large to preview.');
@@ -1017,7 +1030,6 @@ function linkPage(upload: UploadRow, target: string): string {
 			return 'link';
 		}
 	})();
-	const shortUrl = `${config.baseUrl}/s/${upload.shortId}`;
 	const pageUrl = `${config.baseUrl}/l/${upload.shortId}`;
 	const title = `Shared link to ${host}`;
 	const preview = pagePreview(upload, pageUrl, {
@@ -1027,7 +1039,7 @@ function linkPage(upload: UploadRow, target: string): string {
 		imageType: 'image/png',
 		imageWidth: SOCIAL_CARD_WIDTH,
 		imageHeight: SOCIAL_CARD_HEIGHT,
-		imageAlt: `Short link to ${host} — preview on Kuva`,
+		imageAlt: `Shared link to ${host} — preview on Kuva`,
 	});
 	const content = `
 		<div class="stage">
@@ -1041,12 +1053,8 @@ function linkPage(upload: UploadRow, target: string): string {
 			<div>
 				<h1>${escapeHtml(title)}</h1>
 				<p class="details">
-					${upload.deleteOnRead ? '' : '<span>Short link <code>' + escapeHtml(shortUrl) + '</code></span>'}
 					<span>${escapeHtml(formatDate(upload.createdAt.toISOString()))}</span>
 				</p>
-			</div>
-			<div class="actions">
-				${upload.deleteOnRead ? '' : `<a class="button secondary" href="${shortUrl}">Open short link</a>`}
 			</div>
 		</div>`;
 	return shell(preview.title, preview.description, content, preview.head, pageUrl);
@@ -1165,12 +1173,17 @@ function binaryResponse(
 	);
 }
 
-function textResponse(text: string, privateShare: boolean): Response {
+function textResponse(text: string, privateShare: boolean, downloadName?: string): Response {
 	return new Response(text, {
 		headers: {
 			'content-type': 'text/plain; charset=utf-8',
 			'cache-control': privateShare ? 'private, no-store' : 'public, max-age=31536000, immutable',
 			'x-content-type-options': 'nosniff',
+			...(downloadName
+				? {
+						'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(downloadName)}`,
+					}
+				: {}),
 			vary: 'Accept, User-Agent',
 		},
 	});
@@ -1207,7 +1220,7 @@ async function resolveRawPasswordKey(
 	request: Request,
 	deps: ImageRouteDeps,
 ): Promise<{ key: Buffer | null } | { error: Response }> {
-	const key = readUnlockKey(request, upload.shortId);
+	const key = readUnlockKey(request, upload.shortId, upload.passwordSalt);
 	if (key || !isProtected(upload)) return { key };
 
 	const password = new URL(request.url).searchParams.get('pass');
@@ -1264,6 +1277,7 @@ async function imageResponse(
 	upload: UploadRow,
 	key: Buffer | null,
 	deps: ImageRouteDeps,
+	download = false,
 ): Promise<Response> {
 	if (isProtected(upload) && !key) {
 		return new Response('Password required', { status: 401 });
@@ -1271,25 +1285,34 @@ async function imageResponse(
 	if (upload.status !== 'ready') {
 		return new Response('Processing', { status: 425 });
 	}
-	if (isProtected(upload) || upload.deleteOnRead) {
+	if (upload.deleteOnRead) {
 		const data = await originalBytes(upload);
 		if (!data) return new Response('Not found', { status: 404 });
 		const content = isProtected(upload) ? safeDecrypt(data, key) : data;
 		if (!content) return new Response('Password required', { status: 401 });
-		if (upload.deleteOnRead && !(await consumeUploadOnce(upload, deps))) {
+		if (!(await consumeUploadOnce(upload, deps))) {
 			return new Response('Not found', { status: 404 });
 		}
-		return binaryResponse(content, upload, true, true);
+		return binaryResponse(content, upload, !download, true);
+	}
+	if (isProtected(upload)) {
+		const data = await originalBytes(upload);
+		if (!data) return new Response('Not found', { status: 404 });
+		const content = safeDecrypt(data, key);
+		if (!content) return new Response('Password required', { status: 401 });
+		if (!(await claimDownload(upload, deps))) return new Response('Not found', { status: 404 });
+		return binaryResponse(content, upload, !download, true);
 	}
 	const file = await readOriginalFile(upload.shortId, upload.extension);
 	if (!file) return new Response('Not found', { status: 404 });
+	if (!(await claimDownload(upload, deps))) return new Response('Not found', { status: 404 });
 	return new Response(file, {
 		headers: {
 			'content-type': upload.mimeType,
 			'cache-control': 'public, max-age=31536000, immutable',
 			vary: 'Accept, User-Agent',
 			'x-content-type-options': 'nosniff',
-			'content-disposition': `inline; filename*=UTF-8''${encodeURIComponent(upload.originalName)}`,
+			'content-disposition': `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(upload.originalName)}`,
 		},
 	});
 }
@@ -1305,18 +1328,27 @@ async function fileResponse(
 	if (upload.status !== 'ready') {
 		return new Response('Processing', { status: 425 });
 	}
-	if (isProtected(upload) || upload.deleteOnRead) {
+	if (upload.deleteOnRead) {
 		const data = await originalBytes(upload);
 		if (!data) return new Response('Not found', { status: 404 });
 		const content = isProtected(upload) ? safeDecrypt(data, key) : data;
 		if (!content) return new Response('Password required', { status: 401 });
-		if (upload.deleteOnRead && !(await consumeUploadOnce(upload, deps))) {
+		if (!(await consumeUploadOnce(upload, deps))) {
 			return new Response('Not found', { status: 404 });
 		}
 		return binaryResponse(content, upload, false, true);
 	}
+	if (isProtected(upload)) {
+		const data = await originalBytes(upload);
+		if (!data) return new Response('Not found', { status: 404 });
+		const content = safeDecrypt(data, key);
+		if (!content) return new Response('Password required', { status: 401 });
+		if (!(await claimDownload(upload, deps))) return new Response('Not found', { status: 404 });
+		return binaryResponse(content, upload, false, true);
+	}
 	const file = await readOriginalFile(upload.shortId, upload.extension);
 	if (!file) return new Response('Not found', { status: 404 });
+	if (!(await claimDownload(upload, deps))) return new Response('Not found', { status: 404 });
 	return attachment(file, upload);
 }
 
@@ -1356,6 +1388,7 @@ function publicShareDto(
 		createdAt: upload.createdAt.toISOString(),
 		passwordProtected: isProtected(upload),
 		deleteOnRead: upload.deleteOnRead,
+		previewDisabled: upload.previewDisabled,
 		locked: false,
 		oneTimePreview: false,
 		unlockExpired: false,
@@ -1374,7 +1407,7 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 					return jsonResponse({ error: 'Not found' }, 404);
 				}
 
-				const key = readUnlockKey(request, upload.shortId);
+				const key = readUnlockKey(request, upload.shortId, upload.passwordSalt);
 				if (isProtected(upload) && !key) {
 					return jsonResponse(publicShareDto(upload, { locked: true }));
 				}
@@ -1394,10 +1427,12 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 					if (upload.deleteOnRead) {
 						return jsonResponse(publicShareDto(upload, { oneTimePreview: true }));
 					}
+					deps.views.record(upload.id, upload.userId, Number(upload.views));
+					const views = Number(upload.views) + 1;
 					const text = await textFilePreview(upload, key);
-					if (text !== null) return jsonResponse(publicShareDto(upload, { text }));
+					if (text !== null) return jsonResponse(publicShareDto(upload, { text, views }));
 					const archive = await archiveFilePreview(upload, key);
-					return jsonResponse(publicShareDto(upload, archive ? { archive } : {}));
+					return jsonResponse(publicShareDto(upload, archive ? { archive, views } : { views }));
 				}
 
 				if (upload.kind === 'text') {
@@ -1413,7 +1448,15 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 					if (upload.deleteOnRead && !(await consumeUploadOnce(upload, deps))) {
 						return jsonResponse({ error: 'Not found' }, 404);
 					}
-					return jsonResponse(publicShareDto(upload, { text }));
+					if (!upload.deleteOnRead) {
+						deps.views.record(upload.id, upload.userId, Number(upload.views));
+					}
+					return jsonResponse(
+						publicShareDto(upload, {
+							text,
+							...(upload.deleteOnRead ? {} : { views: Number(upload.views) + 1 }),
+						}),
+					);
 				}
 
 				if (upload.kind === 'link') {
@@ -1429,7 +1472,15 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 					if (upload.deleteOnRead && !(await consumeUploadOnce(upload, deps))) {
 						return jsonResponse({ error: 'Not found' }, 404);
 					}
-					return jsonResponse(publicShareDto(upload, { targetUrl: target }));
+					if (!upload.deleteOnRead) {
+						deps.views.record(upload.id, upload.userId, Number(upload.views));
+					}
+					return jsonResponse(
+						publicShareDto(upload, {
+							targetUrl: target,
+							...(upload.deleteOnRead ? {} : { views: Number(upload.views) + 1 }),
+						}),
+					);
 				}
 
 				return jsonResponse({ error: 'Not found' }, 404);
@@ -1539,7 +1590,7 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				if (!valid) return htmlResponse(unlockPage(upload, 'That password was incorrect.'), 401);
 
 				const key = deriveShareKey(password, upload.passwordSalt);
-				const token = createUnlockToken(upload.shortId, key);
+				const token = createUnlockToken(upload.shortId, key, upload.passwordSalt);
 				return new Response(null, {
 					status: 303,
 					headers: {
@@ -1557,7 +1608,12 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				if (!validShortId(params.shortId)) return new Response('Not found', { status: 404 });
 				const upload = await findPublicUploadByShortId(params.shortId);
 				if (!upload || upload.kind !== 'image') return new Response('Not found', { status: 404 });
-				return imageResponse(upload, readUnlockKey(request, upload.shortId), deps);
+				return imageResponse(
+					upload,
+					readUnlockKey(request, upload.shortId, upload.passwordSalt),
+					deps,
+					new URL(request.url).searchParams.get('download') === '1',
+				);
 			},
 			{
 				params: t.Object({ shortId: t.String() }),
@@ -1616,7 +1672,7 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				const upload = await findPublicUploadByShortId(params.shortId);
 				if (!upload || upload.kind !== 'image') return htmlResponse(notFoundPage('Image'), 404);
 				const html = wantsHtml(request, true);
-				const key = readUnlockKey(request, upload.shortId);
+				const key = readUnlockKey(request, upload.shortId, upload.passwordSalt);
 				if (isProtected(upload) && !key) {
 					return html
 						? htmlResponse(unlockPage(upload))
@@ -1628,6 +1684,7 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				if (upload.deleteOnRead && isSocialCrawler(request)) {
 					return htmlResponse(oneTimePreviewPage(upload));
 				}
+				if (upload.previewDisabled) return shareRedirect(`${pagePath(upload)}/raw?download=1`);
 				deps.views.record(upload.id, upload.userId, Number(upload.views));
 				return htmlResponse(imagePage(upload, Number(upload.views) + 1));
 			},
@@ -1658,7 +1715,7 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				const upload = await findPublicUploadByShortId(params.shortId);
 				if (!upload || upload.kind !== 'file') return htmlResponse(notFoundPage('File'), 404);
 				const html = wantsHtml(request, true);
-				const key = readUnlockKey(request, upload.shortId);
+				const key = readUnlockKey(request, upload.shortId, upload.passwordSalt);
 				if (isProtected(upload) && !key) {
 					return html
 						? htmlResponse(unlockPage(upload))
@@ -1669,6 +1726,7 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				if (upload.deleteOnRead && isSocialCrawler(request)) {
 					return htmlResponse(oneTimePreviewPage(upload));
 				}
+				if (upload.previewDisabled) return shareRedirect(`${pagePath(upload)}/raw`);
 				return htmlResponse(filePage(upload));
 			},
 			{
@@ -1682,14 +1740,22 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				if (!validShortId(params.shortId)) return new Response('Not found', { status: 404 });
 				const upload = await findPublicUploadByShortId(params.shortId);
 				if (!upload || upload.kind !== 'text') return new Response('Not found', { status: 404 });
-				const key = readUnlockKey(request, upload.shortId);
+				const key = readUnlockKey(request, upload.shortId, upload.passwordSalt);
 				if (isProtected(upload) && !key) return new Response('Password required', { status: 401 });
+				const downloadName =
+					new URL(request.url).searchParams.get('download') === '1'
+						? upload.originalName
+						: undefined;
 				const text = safeText(upload, key);
 				if (text === null) return new Response('Password required', { status: 401 });
-				if (upload.deleteOnRead && !(await consumeUploadOnce(upload, deps))) {
-					return new Response('Not found', { status: 404 });
+				if (upload.deleteOnRead) {
+					if (!(await consumeUploadOnce(upload, deps))) {
+						return new Response('Not found', { status: 404 });
+					}
+					return textResponse(text, true, downloadName);
 				}
-				return textResponse(text, isProtected(upload) || upload.deleteOnRead);
+				if (!(await claimDownload(upload, deps))) return new Response('Not found', { status: 404 });
+				return textResponse(text, isProtected(upload), downloadName);
 			},
 			{
 				params: t.Object({ shortId: t.String() }),
@@ -1703,7 +1769,7 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				const upload = await findPublicUploadByShortId(params.shortId);
 				if (!upload || upload.kind !== 'text') return htmlResponse(notFoundPage('Paste'), 404);
 				const html = wantsHtml(request, true);
-				const key = readUnlockKey(request, upload.shortId);
+				const key = readUnlockKey(request, upload.shortId, upload.passwordSalt);
 				if (isProtected(upload) && !key) {
 					return html
 						? htmlResponse(unlockPage(upload))
@@ -1712,59 +1778,31 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				if (html && upload.deleteOnRead && isSocialCrawler(request)) {
 					return htmlResponse(oneTimePreviewPage(upload));
 				}
+				if (html && upload.previewDisabled)
+					return shareRedirect(`${pagePath(upload)}/raw?download=1`);
 				const text = safeText(upload, key);
 				if (text === null)
 					return html
 						? htmlResponse(unlockPage(upload, 'Unlock expired. Enter the password again.'), 401)
 						: new Response('Password required', { status: 401 });
-				if (upload.deleteOnRead && !(await consumeUploadOnce(upload, deps))) {
-					return new Response('Not found', { status: 404 });
+				if (html) {
+					if (upload.deleteOnRead && !(await consumeUploadOnce(upload, deps))) {
+						return new Response('Not found', { status: 404 });
+					}
+					return htmlResponse(textPage(upload, text));
 				}
-				return html
-					? htmlResponse(textPage(upload, text))
-					: textResponse(text, isProtected(upload) || upload.deleteOnRead);
+				if (upload.deleteOnRead) {
+					if (!(await consumeUploadOnce(upload, deps))) {
+						return new Response('Not found', { status: 404 });
+					}
+					return textResponse(text, true);
+				}
+				if (!(await claimDownload(upload, deps))) return new Response('Not found', { status: 404 });
+				return textResponse(text, isProtected(upload));
 			},
 			{
 				params: t.Object({ shortId: t.String() }),
 				detail: { tags: ['Files'], summary: 'View a text paste' },
-			},
-		)
-		.get(
-			'/s/:shortId',
-			async ({ params, request }) => {
-				if (!validShortId(params.shortId)) return new Response('Not found', { status: 404 });
-				const upload = await findPublicUploadByShortId(params.shortId);
-				if (!upload || upload.kind !== 'link') return new Response('Not found', { status: 404 });
-				const key = readUnlockKey(request, upload.shortId);
-				if (isProtected(upload) && !key) {
-					return new Response(null, {
-						status: 302,
-						headers: { location: pagePath(upload), 'cache-control': 'no-store' },
-					});
-				}
-				if (upload.deleteOnRead && isSocialCrawler(request)) {
-					return new Response(null, {
-						status: 302,
-						headers: { location: pagePath(upload), 'cache-control': 'no-store' },
-					});
-				}
-				const target = safeTarget(upload, key);
-				if (!target) return new Response('Not found', { status: 404 });
-				if (upload.deleteOnRead && !(await consumeUploadOnce(upload, deps))) {
-					return new Response('Not found', { status: 404 });
-				}
-				return new Response(null, {
-					status: 302,
-					headers: {
-						location: target,
-						'cache-control': 'no-store',
-						'x-content-type-options': 'nosniff',
-					},
-				});
-			},
-			{
-				params: t.Object({ shortId: t.String() }),
-				detail: { tags: ['Files'], summary: 'Open a short link' },
 			},
 		)
 		.get(
@@ -1773,7 +1811,7 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				if (!validShortId(params.shortId)) return htmlResponse(notFoundPage('Link'), 404);
 				const upload = await findPublicUploadByShortId(params.shortId);
 				if (!upload || upload.kind !== 'link') return htmlResponse(notFoundPage('Link'), 404);
-				const key = readUnlockKey(request, upload.shortId);
+				const key = readUnlockKey(request, upload.shortId, upload.passwordSalt);
 				if (isProtected(upload) && !key) return htmlResponse(unlockPage(upload));
 				if (upload.deleteOnRead && isSocialCrawler(request)) {
 					return htmlResponse(oneTimePreviewPage(upload));
@@ -1787,6 +1825,7 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				if (upload.deleteOnRead && !(await consumeUploadOnce(upload, deps))) {
 					return htmlResponse(notFoundPage('Link'), 404);
 				}
+				if (upload.previewDisabled) return shareRedirect(target);
 				return htmlResponse(linkPage(upload, target));
 			},
 			{

@@ -28,6 +28,7 @@
 		Copy,
 		Download,
 		ExternalLink,
+		Eye,
 		EyeOff,
 		File,
 		FileText,
@@ -39,10 +40,12 @@
 		Maximize2,
 		Minimize2,
 		Search,
+		Share2,
 		Timer,
 		X,
 	} from '@lucide/svelte';
 	import CodeLanguageSelect from '$lib/components/CodeLanguageSelect.svelte';
+	import ShareCodeDialog from '$lib/components/ShareCodeDialog.svelte';
 	import { Button as UiButton, buttonVariants } from '$lib/components/ui/button';
 	import { Card } from '$lib/components/ui/card';
 	import { Input } from '$lib/components/ui/input';
@@ -133,6 +136,17 @@
 	});
 	let archiveSearch = $state('');
 	let archiveCurrentFolderPath = $state('');
+	let shareOpen = $state(false);
+	const shareCodeTarget = $derived(
+		share.locked || share.oneTimePreview || share.status !== 'ready'
+			? null
+			: {
+					name: share.name,
+					kind: share.kind,
+					pageUrl: canonicalUrl,
+					rawUrl: `${page.url.origin}${rawUrl}`,
+				},
+	);
 	const ARCHIVE_FILE_PARAM = 'file';
 	const ARCHIVE_RAW_PARAM = 'raw';
 
@@ -214,18 +228,29 @@
 				: { type: 'file', entry: node.entry },
 		);
 	});
+	const directRawUrl = $derived(
+		share.kind === 'image' || share.kind === 'text' ? `${rawUrl}?download=1` : rawUrl,
+	);
 	const oneTimeHref = $derived(
 		share.kind === 'image' || share.kind === 'file'
-			? rawUrl
-			: `${page.url.pathname}?open=1`,
+			? share.previewDisabled
+				? directRawUrl
+				: rawUrl
+			: share.kind === 'text' && share.previewDisabled
+				? directRawUrl
+				: `${page.url.pathname}?open=1`,
 	);
 	const oneTimeLabel = $derived(
 		share.kind === 'image'
-			? 'Open image'
+			? share.previewDisabled
+				? 'Download image'
+				: 'Open image'
 			: share.kind === 'file'
 				? 'Open file'
 				: share.kind === 'text'
-					? 'Open paste'
+					? share.previewDisabled
+						? 'Download paste'
+						: 'Open paste'
 					: 'Open link',
 	);
 	const dimensions = $derived(
@@ -750,6 +775,20 @@
 {/snippet}
 
 <div class="page-enter" class:h-full={data.fullscreen}>
+	{#if shareCodeTarget}
+		<div class="fixed top-20 right-4 z-40 sm:top-24 sm:right-6">
+			<UiButton
+				variant="secondary"
+				size="sm"
+				class="glass h-9 gap-1.5 rounded-full px-3.5 shadow-lg"
+				onclick={() => (shareOpen = true)}
+				aria-label="Share this upload"
+			>
+				<Share2 class="size-3.5" aria-hidden="true" />
+				Share / QR
+			</UiButton>
+		</div>
+	{/if}
 	{#if share.locked}
 		<Card class="mx-auto mt-[6vh] w-full max-w-[500px] gap-0 p-6 sm:p-9">
 			<div class="bg-mauve/10 text-mauve grid size-14 place-items-center rounded-2xl">
@@ -799,8 +838,7 @@
 				One-time {label}
 			</h1>
 			<p class="text-subtext0 mt-2 text-[13px] leading-6">
-				This {label} can only be opened once. The share will be deleted after it is
-				downloaded or viewed.
+				This {label} can only be opened once. The share will be deleted after it is downloaded or viewed.
 			</p>
 			<UiButton
 				class="mt-6 w-full"
@@ -866,6 +904,10 @@
 					class="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex justify-end p-3 pb-[calc(2.5rem+env(safe-area-inset-bottom))] sm:p-4 sm:pb-[calc(2.75rem+env(safe-area-inset-bottom))]"
 				>
 					<div class="glass pointer-events-auto flex items-center gap-1 rounded-2xl p-1.5">
+						<span class="text-overlay0 flex items-center gap-1 px-1.5 text-[10px]" title="Views">
+							<Eye class="size-3.5" aria-hidden="true" />
+							<span class="tabular-nums">{share.views}</span>
+						</span>
 						<a
 							class={buttonVariants({ variant: 'ghost', size: 'icon-sm' })}
 							href={rawUrl}
@@ -913,6 +955,13 @@
 						>
 							JSON
 						</span>
+					</div>
+					<div
+						class="glass text-overlay0 pointer-events-auto flex items-center gap-1.5 rounded-2xl px-2.5 py-2 text-[10px]"
+						title="Views"
+					>
+						<Eye class="size-3.5" aria-hidden="true" />
+						<span class="tabular-nums">{share.views}</span>
 					</div>
 					<div class="glass pointer-events-auto flex items-center gap-1 rounded-2xl p-1.5">
 						<a
@@ -1518,7 +1567,10 @@
 							</UiButton>
 						</div>
 
-						<p class="text-overlay0 mt-7 text-[10px]">Shared {formatDate(share.createdAt)}</p>
+						<p class="text-overlay0 mt-7 text-[10px]">
+							Shared {formatDate(share.createdAt)} · {share.views}
+							{share.views === 1 ? 'view' : 'views'}
+						</p>
 					</div>
 				</div>
 			</div>
@@ -1541,8 +1593,17 @@
 			<div
 				class="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-wrap items-end justify-between gap-2 p-3 sm:p-4"
 			>
-				<div class="glass pointer-events-auto rounded-2xl p-1 pl-2">
-					<CodeLanguageSelect bind:value={languageChoice} />
+				<div class="flex items-center gap-2">
+					<div class="glass pointer-events-auto rounded-2xl p-1 pl-2">
+						<CodeLanguageSelect bind:value={languageChoice} />
+					</div>
+					<div
+						class="glass text-overlay0 pointer-events-auto flex items-center gap-1.5 rounded-2xl px-2.5 py-2 text-[10px]"
+						title="Views"
+					>
+						<Eye class="size-3.5" aria-hidden="true" />
+						<span class="tabular-nums">{share.views}</span>
+					</div>
 				</div>
 				<div class="glass pointer-events-auto flex items-center gap-1 rounded-2xl p-1.5">
 					{#if !share.deleteOnRead}
@@ -1610,10 +1671,13 @@
 			</div>
 		</Card>
 		<p class="text-overlay0 mt-5 text-[11px]">
-			Shared {formatDate(share.createdAt)} · {formatBytes(share.sizeBytes)}
+			Shared {formatDate(share.createdAt)} · {formatBytes(share.sizeBytes)} · {share.views}
+			{share.views === 1 ? 'view' : 'views'}
 		</p>
 	{/if}
 </div>
+
+<ShareCodeDialog open={shareOpen} target={shareCodeTarget} onclose={() => (shareOpen = false)} />
 
 <style>
 	:global(.archive-markdown) {

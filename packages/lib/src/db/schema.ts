@@ -2,6 +2,7 @@ import {
 	DEFAULT_INSTANCE_SETTINGS,
 	DEFAULT_QUOTA_BYTES,
 	uuidv7,
+	type ApiKeyScope,
 	type InstanceSettingsDTO,
 } from '@kuva/shared';
 import { relations } from 'drizzle-orm';
@@ -81,6 +82,8 @@ export const apiKeys = pgTable(
 		name: varchar('name', { length: 64 }).notNull().default('API key'),
 		keyHash: text('key_hash').notNull(),
 		prefix: varchar('prefix', { length: 16 }).notNull(),
+		scopes: jsonb('scopes').$type<ApiKeyScope[]>().notNull().default(['read', 'upload', 'delete']),
+		expiresAt: timestamp('expires_at', { withTimezone: true }),
 		lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
 		revokedAt: timestamp('revoked_at', { withTimezone: true }),
 		createdAt: createdAt(),
@@ -112,6 +115,10 @@ export const uploads = pgTable(
 		textContent: text('text_content'),
 		targetUrl: text('target_url'),
 		views: bigint('views', { mode: 'number' }).notNull().default(0),
+		downloads: bigint('downloads', { mode: 'number' }).notNull().default(0),
+		maxDownloads: integer('max_downloads'),
+		previewDisabled: boolean('preview_disabled').notNull().default(false),
+		shareDisabled: boolean('share_disabled').notNull().default(false),
 		status: uploadStatus('status').notNull().default('processing'),
 		source: uploadSource('source').notNull().default('api'),
 		deleteTokenHash: text('delete_token_hash').notNull(),
@@ -120,6 +127,7 @@ export const uploads = pgTable(
 		protectedPayload: text('protected_payload'),
 		deleteOnRead: boolean('delete_on_read').notNull().default(false),
 		expiresAt: timestamp('expires_at', { withTimezone: true }),
+		deletedAt: timestamp('deleted_at', { withTimezone: true }),
 		createdAt: createdAt(),
 		updatedAt: updatedAt(),
 	},
@@ -131,6 +139,7 @@ export const uploads = pgTable(
 		index('uploads_status_idx').on(table.status),
 		index('uploads_kind_idx').on(table.kind),
 		index('uploads_expires_at_idx').on(table.expiresAt),
+		index('uploads_user_deleted_idx').on(table.userId, table.deletedAt),
 	],
 );
 

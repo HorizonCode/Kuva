@@ -1,13 +1,15 @@
 import {
+	API_KEY_SCOPES,
 	MAX_API_KEYS_PER_USER,
 	SHAREX_TYPES,
 	createEvent,
+	type ApiKeyScope,
 	type ApiKeyCreateResponse,
 	type SharexConfig,
 	type SharexResponse,
 	type SharexType,
 } from '@kuva/shared';
-import { and, count, eq, isNull } from 'drizzle-orm';
+import { and, count, eq, gt, isNull, or } from 'drizzle-orm';
 import { Elysia, t } from 'elysia';
 import { db } from '@kuva/lib';
 import { apiKeys } from '@kuva/lib';
@@ -57,13 +59,6 @@ const SHAREX_PRESETS: Record<SharexType, SharexPreset> = {
 		body: 'FormURLEncoded',
 		arguments: { text: '{input}' },
 	},
-	shortener: {
-		name: 'Kuva — Link shortener',
-		destination: 'URLShortener',
-		path: '/api/shorten',
-		body: 'FormURLEncoded',
-		arguments: { url: '{input}' },
-	},
 	url: {
 		name: 'Kuva — Link sharing',
 		destination: 'URLSharingService',
@@ -77,7 +72,13 @@ async function activeKeyCount(userId: string): Promise<number> {
 	const [row] = await db
 		.select({ count: count() })
 		.from(apiKeys)
-		.where(and(eq(apiKeys.userId, userId), isNull(apiKeys.revokedAt)));
+		.where(
+			and(
+				eq(apiKeys.userId, userId),
+				isNull(apiKeys.revokedAt),
+				or(isNull(apiKeys.expiresAt), gt(apiKeys.expiresAt, new Date())),
+			),
+		);
 	return Number(row?.count ?? 0);
 }
 
@@ -129,7 +130,9 @@ async function createUploaderConfig(
 	deps: KeyRouteDeps,
 ): Promise<SharexResponse> {
 	await assertKeyBudget(user.id);
-	const created = await createApiKey(user.id, uploaderName(type, client).slice(0, 64));
+	const created = await createApiKey(user.id, uploaderName(type, client).slice(0, 64), {
+		scopes: ['upload', 'delete'],
+	});
 	await deps.hub.publishToUser(
 		user.id,
 		createEvent('apikey.created', { apiKey: toApiKeyDTO(created.row) }),
@@ -159,7 +162,17 @@ export function createKeyRoutes(deps: KeyRouteDeps) {
 			'/api/keys',
 			async ({ user, body, set }) => {
 				await assertKeyBudget(user.id);
-				const created = await createApiKey(user.id, body.name ?? 'API key');
+				const scopes = body.scopes?.length ? [...new Set(body.scopes)] : [...API_KEY_SCOPES];
+				if (scopes.length === 0) {
+					throw new ApiError(422, 'Choose at least one API key scope.', 'validation_error');
+				}
+				const expiresAt = body.expiresInDays
+					? new Date(Date.now() + body.expiresInDays * 86_400_000)
+					: null;
+				const created = await createApiKey(user.id, body.name ?? 'API key', {
+					scopes: scopes as ApiKeyScope[],
+					expiresAt,
+				});
 				await deps.hub.publishToUser(
 					user.id,
 					createEvent('apikey.created', { apiKey: toApiKeyDTO(created.row) }),
@@ -174,7 +187,16 @@ export function createKeyRoutes(deps: KeyRouteDeps) {
 			{
 				kuvaAuth: true,
 				detail: { tags: ['API keys'], summary: 'Create an API key' },
-				body: t.Object({ name: t.Optional(t.String({ maxLength: 64 })) }),
+				body: t.Object({
+					name: t.Optional(t.String({ maxLength: 64 })),
+					scopes: t.Optional(
+						t.Array(t.Union(API_KEY_SCOPES.map((scope) => t.Literal(scope))), {
+							minItems: 1,
+							maxItems: API_KEY_SCOPES.length,
+						}),
+					),
+					expiresInDays: t.Optional(t.Integer({ minimum: 1, maximum: 365 })),
+				}),
 			},
 		)
 		.delete(
@@ -210,13 +232,7 @@ export function createKeyRoutes(deps: KeyRouteDeps) {
 				body: t.Optional(
 					t.Object({
 						type: t.Optional(
-							t.Union([
-								t.Literal('image'),
-								t.Literal('file'),
-								t.Literal('text'),
-								t.Literal('shortener'),
-								t.Literal('url'),
-							]),
+							t.Union([t.Literal('image'), t.Literal('file'), t.Literal('text'), t.Literal('url')]),
 						),
 					}),
 				),
@@ -235,13 +251,7 @@ export function createKeyRoutes(deps: KeyRouteDeps) {
 				body: t.Optional(
 					t.Object({
 						type: t.Optional(
-							t.Union([
-								t.Literal('image'),
-								t.Literal('file'),
-								t.Literal('text'),
-								t.Literal('shortener'),
-								t.Literal('url'),
-							]),
+							t.Union([t.Literal('image'), t.Literal('file'), t.Literal('text'), t.Literal('url')]),
 						),
 					}),
 				),

@@ -1,5 +1,12 @@
-import { SESSION_COOKIE_NAME, randomToken, safeFilename, type UserRole } from '@kuva/shared';
-import { and, eq, gt, isNull, ne } from 'drizzle-orm';
+import {
+	API_KEY_SCOPES,
+	SESSION_COOKIE_NAME,
+	randomToken,
+	safeFilename,
+	type ApiKeyScope,
+	type UserRole,
+} from '@kuva/shared';
+import { and, eq, gt, isNull, ne, or } from 'drizzle-orm';
 import { db } from '@kuva/lib';
 import { apiKeys, sessions, users, type ApiKeyRow, type SessionRow, type UserRow } from '@kuva/lib';
 import { config } from '@kuva/lib';
@@ -188,12 +195,18 @@ export async function revokeAllSessions(userId: string): Promise<SessionRow[]> {
 		.returning();
 }
 
+export function apiKeyScopes(key: Pick<ApiKeyRow, 'scopes'>): ApiKeyScope[] {
+	return API_KEY_SCOPES.filter((scope) => key.scopes.includes(scope));
+}
+
 export async function createApiKey(
 	userId: string,
 	name: string,
+	options: { scopes?: ApiKeyScope[]; expiresAt?: Date | null } = {},
 ): Promise<{ secret: string; row: ApiKeyRow }> {
 	const secret = `kuva_${randomToken(32)}`;
 	const cleanName = safeFilename(name.trim() || 'API key').slice(0, 64);
+	const scopes = options.scopes?.length ? [...new Set(options.scopes)] : [...API_KEY_SCOPES];
 	const [row] = await db
 		.insert(apiKeys)
 		.values({
@@ -201,6 +214,8 @@ export async function createApiKey(
 			name: cleanName,
 			keyHash: hashToken(`apikey:${secret}`),
 			prefix: secret.slice(0, 12),
+			scopes,
+			expiresAt: options.expiresAt ?? null,
 		})
 		.returning();
 
@@ -231,6 +246,7 @@ export async function authenticateApiKey(headers: Headers): Promise<ApiKeyAuth |
 			and(
 				eq(apiKeys.keyHash, hashToken(`apikey:${secret}`)),
 				isNull(apiKeys.revokedAt),
+				or(isNull(apiKeys.expiresAt), gt(apiKeys.expiresAt, new Date())),
 				eq(users.disabled, false),
 			),
 		)
@@ -252,11 +268,13 @@ export async function authenticateApiKey(headers: Headers): Promise<ApiKeyAuth |
 export async function authenticateUpload(
 	request: Request,
 	cookieToken: string | undefined,
-): Promise<{ user: UserRow; method: 'session' | 'api_key' }> {
+): Promise<{ user: UserRow; method: 'session' | 'api_key'; scopes: ApiKeyScope[] }> {
 	const apiKey = await authenticateApiKey(request.headers);
-	if (apiKey) return { user: apiKey.user, method: 'api_key' };
+	if (apiKey) {
+		return { user: apiKey.user, method: 'api_key', scopes: apiKeyScopes(apiKey.key) };
+	}
 	const session = await authenticateSession(cookieToken);
-	if (session) return { user: session.user, method: 'session' };
+	if (session) return { user: session.user, method: 'session', scopes: [...API_KEY_SCOPES] };
 	throw unauthorized('Provide a valid API key or sign in.');
 }
 

@@ -50,7 +50,7 @@ const DEFAULT_BRANCH = 'main';
 const DEFAULT_REPO = 'HorizonCode/Kuva';
 const DEFAULT_TIMEOUT = 300;
 const TOTAL_STEPS = 10;
-const UPDATE_STEPS = 7;
+const UPDATE_STEPS = 8;
 const UNINSTALL_STEPS = 3;
 const INSTALLER_DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1118,8 +1118,9 @@ async function updateInstallation(options, source, interactive) {
 	if (!(await updateSource(settings, interactive))) return 0;
 	await validateConfiguration(settings, 4, UPDATE_STEPS);
 	await buildImages(settings, 5, UPDATE_STEPS);
-	await startServices(settings, 6, UPDATE_STEPS);
-	await verifyInstallation(settings, 7, UPDATE_STEPS);
+	await applyDatabaseMigrations(settings, 6, UPDATE_STEPS);
+	await startServices(settings, 7, UPDATE_STEPS);
+	await verifyInstallation(settings, 8, UPDATE_STEPS);
 	printUpdateSuccess(settings);
 	return 0;
 }
@@ -1359,6 +1360,49 @@ async function prepareExistingDatabase(settings) {
 	success('Database password updated for the existing data.');
 }
 
+async function applyDatabaseMigrations(settings, stepNumber = 6, totalSteps = UPDATE_STEPS) {
+	currentStep = 'Applying database migrations';
+	step(stepNumber, totalSteps, 'Applying database migrations');
+
+	if (settings.resetDatabasePassword) {
+		await prepareExistingDatabase(settings);
+	} else {
+		currentStep = 'Preparing the database';
+		info('Starting PostgreSQL...');
+		try {
+			await runCommand('docker', ['compose', 'up', '-d', 'postgres'], {
+				cwd: settings.installDir,
+				label: 'Starting PostgreSQL',
+			});
+		} catch {
+			throw new InstallError(
+				'Could not start PostgreSQL for the schema update.',
+				'Check docker compose logs postgres and the volume permissions.',
+			);
+		}
+		await waitForPostgres(settings);
+	}
+	settings.databasePrepared = true;
+
+	currentStep = 'Applying database migrations';
+	try {
+		await runCommand(
+			'docker',
+			['compose', 'run', '--rm', '--no-deps', 'api', 'bun', 'src/scripts/migrate.ts'],
+			{
+				cwd: settings.installDir,
+				label: 'Database migration',
+			},
+		);
+	} catch {
+		throw new InstallError(
+			'Database migrations failed.',
+			`Run: cd ${shellQuote(settings.installDir)} && docker compose run --rm --no-deps api bun src/scripts/migrate.ts`,
+		);
+	}
+	success('Database schema is up to date.');
+}
+
 async function startServices(settings, stepNumber = 9, totalSteps = TOTAL_STEPS) {
 	if (!settings.start) {
 		skipStep(stepNumber, totalSteps, 'Starting services');
@@ -1367,7 +1411,7 @@ async function startServices(settings, stepNumber = 9, totalSteps = TOTAL_STEPS)
 
 	currentStep = 'Starting services';
 	step(stepNumber, totalSteps, 'Starting services');
-	if (settings.resetDatabasePassword) {
+	if (settings.resetDatabasePassword && !settings.databasePrepared) {
 		await prepareExistingDatabase(settings);
 		currentStep = 'Starting services';
 	}
@@ -1517,6 +1561,7 @@ function printUpdateSuccess(settings) {
 	note('Docs', `${settings.publicUrl}/api/docs`);
 	note('Install', settings.installDir);
 	note('Config', `${settings.envPath} (preserved)`);
+	note('Database', 'schema up to date');
 	note('Files', settings.filesDir ?? 'Docker volume kuva-uploads');
 	blank();
 	printManage(settings);

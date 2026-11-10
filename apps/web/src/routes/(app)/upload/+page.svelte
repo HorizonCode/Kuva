@@ -1,10 +1,13 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
+	import { page } from '$app/state';
 	import {
 		ArrowRight,
 		CalendarClock,
 		CloudUpload,
 		Code2,
-		ExternalLink,
+		Download,
+		EyeOff,
 		FileText,
 		HardDrive,
 		Image as ImageIcon,
@@ -16,7 +19,7 @@
 		Timer,
 		Zap,
 	} from '@lucide/svelte';
-	import { formatBytes, relativeTime } from '@kuva/shared';
+	import { MAX_DOWNLOAD_LIMIT, formatBytes, relativeTime } from '@kuva/shared';
 	import Button from '$lib/components/Button.svelte';
 	import CodeEditor from '@kuva/code-editor/CodeEditor.svelte';
 	import CodeLanguageSelect from '$lib/components/CodeLanguageSelect.svelte';
@@ -31,6 +34,8 @@
 	import { Label } from '$lib/components/ui/label';
 	import { detectCodeLanguage, languageName, type CodeLanguage } from '@kuva/code-editor';
 	import { gallery } from '$lib/realtime/gallery.svelte';
+	import { consumeShareTarget } from '$lib/share-target';
+	import { toasts } from '$lib/toasts.svelte';
 	import { viewerPath } from '$lib/upload-links';
 	import { instance } from '$lib/instance.svelte';
 
@@ -43,12 +48,14 @@
 	let detectedLanguage = $state<CodeLanguage | null>(null);
 	let url = $state('');
 	let submitting = $state(false);
-	let linkAction = $state<'short' | 'share' | null>(null);
 	let protect = $state(false);
 	let sharePassword = $state('');
 	let deleteOnRead = $state(false);
 	let expireEnabled = $state(false);
 	let expiresAt = $state('');
+	let downloadLimitEnabled = $state(false);
+	let maxDownloads = $state('10');
+	let previewDisabled = $state(false);
 
 	const modes: Array<{ id: Mode; label: string; icon: typeof ImageIcon; hint: string }> = [
 		{
@@ -73,14 +80,11 @@
 			id: 'link',
 			label: 'Links',
 			icon: Link2,
-			hint: 'Shorten a destination or wrap it in a share page.',
+			hint: 'Share a destination with a preview before it opens.',
 		},
 	];
 
-	const kindMeta: Record<
-		Mode,
-		{ label: string; icon: typeof ImageIcon; chipClass: string }
-	> = {
+	const kindMeta: Record<Mode, { label: string; icon: typeof ImageIcon; chipClass: string }> = {
 		image: {
 			label: 'Image',
 			icon: ImageIcon,
@@ -122,12 +126,14 @@
 		}
 	});
 	const activeShareCount = $derived(
-		Number(protect) + Number(deleteOnRead) + Number(expireEnabled),
+		Number(protect) +
+			Number(deleteOnRead) +
+			Number(expireEnabled) +
+			Number(downloadLimitEnabled) +
+			Number(previewDisabled),
 	);
 	const remainingBytes = $derived(
-		gallery.quota
-			? Math.max(0, gallery.quota.quotaBytes - gallery.quota.usedBytes)
-			: null,
+		gallery.quota ? Math.max(0, gallery.quota.quotaBytes - gallery.quota.usedBytes) : null,
 	);
 
 	$effect(() => {
@@ -167,10 +173,18 @@
 				new Date(expiresAt).getTime() > Date.now()),
 	);
 	const protectionValid = $derived((!protect || passwordValid) && expiryValid);
+	const downloadLimitValid = $derived(
+		!downloadLimitEnabled ||
+			(/^\d+$/.test(maxDownloads) &&
+				Number(maxDownloads) >= 1 &&
+				Number(maxDownloads) <= MAX_DOWNLOAD_LIMIT),
+	);
 	const shareOptions = $derived({
 		password: protect && passwordValid ? sharePassword : undefined,
 		deleteOnRead,
+		previewDisabled,
 		expiresAt: expireEnabled && expiryValid ? new Date(expiresAt).toISOString() : undefined,
+		maxDownloads: downloadLimitEnabled && downloadLimitValid ? Number(maxDownloads) : undefined,
 	});
 
 	function toggleProtection(checked: boolean): void {
@@ -183,15 +197,29 @@
 		if (!checked) expiresAt = '';
 	}
 
+	function toggleDownloadLimit(checked: boolean): void {
+		downloadLimitEnabled = checked;
+	}
+
+	const previewDescription = $derived(
+		mode === 'link'
+			? 'Visitors skip the share page and go straight to the destination.'
+			: mode === 'text'
+				? 'Visitors skip the paste viewer and download the raw text.'
+				: 'Visitors skip the share page and the file downloads immediately.',
+	);
+
 	function modeFormatHint(): string {
 		if (mode === 'image') return 'PNG, JPEG, GIF, WebP, AVIF';
 		if (mode === 'file') return 'Any file type · 25 MiB max';
 		if (mode === 'text') return 'Plain text or code · 1 MiB max';
-		return 'Instant redirect or share page';
+		return previewDisabled
+			? 'Share link redirects straight to the destination'
+			: 'Share link with destination preview';
 	}
 
 	async function submitText(): Promise<void> {
-		if (!text.trim() || !protectionValid || submitting) return;
+		if (!text.trim() || !protectionValid || !downloadLimitValid || submitting) return;
 		submitting = true;
 		try {
 			const ok = await gallery.uploadText(text, shareOptions);
@@ -205,18 +233,53 @@
 		}
 	}
 
-	async function submitLink(share = false): Promise<void> {
-		if (!url.trim() || !protectionValid || submitting) return;
+	async function submitLink(): Promise<void> {
+		if (!url.trim() || !protectionValid || !downloadLimitValid || submitting) return;
 		submitting = true;
-		linkAction = share ? 'share' : 'short';
 		try {
-			const ok = await gallery.createLink(url.trim(), share ? 'share' : 'short', shareOptions);
+			const ok = await gallery.createLink(url.trim(), shareOptions);
 			if (ok) url = '';
 		} finally {
 			submitting = false;
-			linkAction = null;
 		}
 	}
+
+	onMount(() => {
+		if (page.url.searchParams.has('shareError')) {
+			toasts.error('Shared files could not be received', 'Pick them from your device instead.');
+			history.replaceState(null, '', '/upload');
+			return;
+		}
+		const id = page.url.searchParams.get('share');
+		if (!id) return;
+		void (async () => {
+			try {
+				const shared = await consumeShareTarget(id);
+				if (!shared) {
+					toasts.error(
+						'Shared files are no longer available',
+						'Pick them from your device instead.',
+					);
+					return;
+				}
+				if (shared.files.length > 0) {
+					await gallery.uploadFiles(shared.files);
+				} else if (shared.url) {
+					mode = 'link';
+					url = shared.url;
+				} else if (shared.text.trim()) {
+					mode = 'text';
+					text = shared.text;
+				} else {
+					toasts.error('Nothing to upload', 'The shared item did not include a file, URL or text.');
+				}
+			} catch {
+				toasts.error('Could not receive shared files', 'Pick them from your device instead.');
+			} finally {
+				history.replaceState(null, '', '/upload');
+			}
+		})();
+	});
 </script>
 
 <svelte:head>
@@ -254,7 +317,7 @@
 				<div class="min-w-0">
 					<h2
 						id="upload-stage-title"
-						class="text-[14px] font-semibold tracking-[-0.025em] text-text"
+						class="text-text text-[14px] font-semibold tracking-[-0.025em]"
 					>
 						Choose a source
 					</h2>
@@ -290,16 +353,20 @@
 					kind="image"
 					sharePassword={shareOptions.password}
 					{deleteOnRead}
+					previewDisabled={shareOptions.previewDisabled}
 					expiresAt={shareOptions.expiresAt}
-					disabled={!protectionValid}
+					maxDownloads={shareOptions.maxDownloads}
+					disabled={!protectionValid || !downloadLimitValid}
 				/>
 			{:else if mode === 'file'}
 				<UploadDropzone
 					kind="file"
 					sharePassword={shareOptions.password}
 					{deleteOnRead}
+					previewDisabled={shareOptions.previewDisabled}
 					expiresAt={shareOptions.expiresAt}
-					disabled={!protectionValid}
+					maxDownloads={shareOptions.maxDownloads}
+					disabled={!protectionValid || !downloadLimitValid}
 				/>
 			{:else if mode === 'text'}
 				<div
@@ -351,8 +418,8 @@
 						</div>
 						<Button
 							onclick={submitText}
-							loading={submitting && linkAction === null}
-							disabled={!text.trim() || !protectionValid || submitting}
+							loading={submitting}
+							disabled={!text.trim() || !protectionValid || !downloadLimitValid || submitting}
 						>
 							<FileText class="size-4" aria-hidden="true" />
 							Create paste
@@ -365,7 +432,7 @@
 						class="bg-crust/25 flex flex-col rounded-[var(--radius-xl)] border border-white/[0.07] p-4"
 					>
 						<div class="flex flex-wrap items-center justify-between gap-2">
-							<Label for="short-url">Destination URL</Label>
+							<Label for="share-url">Destination URL</Label>
 							{#if urlHost}
 								<Badge
 									variant="secondary"
@@ -376,7 +443,7 @@
 							{/if}
 						</div>
 						<Input
-							id="short-url"
+							id="share-url"
 							bind:value={url}
 							type="url"
 							class="mt-2 h-11 text-[12px]"
@@ -384,8 +451,9 @@
 							autocomplete="off"
 						/>
 						<p class="text-overlay0 mt-3 max-w-lg text-[10.5px] leading-5">
-							Create a short link that redirects instantly, or a share page that presents the
-							destination before opening it.
+							{previewDisabled
+								? 'Visitors will be redirected straight to the destination.'
+								: 'Create a share link that presents the destination before opening it.'}
 						</p>
 
 						{#if urlHost}
@@ -394,62 +462,37 @@
 							>
 								<Link2 class="text-mauve size-3.5 shrink-0" aria-hidden="true" />
 								<span class="truncate">
-									A new short link will point to <span class="text-text">{urlHost}</span>
+									A new share link will point to <span class="text-text">{urlHost}</span>
 								</span>
 							</div>
 						{/if}
 					</div>
 
-					<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
+					<div class="grid gap-3">
 						<div
-							class="border-white/[0.07] bg-white/[0.018] flex flex-col rounded-[var(--radius-xl)] border p-4"
-						>
-							<div class="flex items-center gap-2">
-								<span
-									class="border-mauve/15 bg-mauve/[0.06] text-mauve grid size-8 place-items-center rounded-lg border"
-								>
-									<Link2 class="size-3.5" aria-hidden="true" />
-								</span>
-								<p class="text-text text-[11.5px] font-medium">Short link</p>
-							</div>
-							<p class="text-overlay0 mt-2 flex-1 text-[10px] leading-5">
-								Redirects immediately, with a deletion URL included.
-							</p>
-							<Button
-								size="sm"
-								class="mt-3 w-full justify-between"
-								onclick={() => void submitLink(false)}
-								loading={linkAction === 'short'}
-								disabled={!url.trim() || !protectionValid || submitting}
-							>
-								Create short link
-								<ArrowRight class="size-3.5" aria-hidden="true" />
-							</Button>
-						</div>
-
-						<div
-							class="border-white/[0.07] bg-white/[0.018] flex flex-col rounded-[var(--radius-xl)] border p-4"
+							class="flex flex-col rounded-[var(--radius-xl)] border border-white/[0.07] bg-white/[0.018] p-4"
 						>
 							<div class="flex items-center gap-2">
 								<span
 									class="border-lavender/15 bg-lavender/[0.06] text-lavender grid size-8 place-items-center rounded-lg border"
 								>
-									<ExternalLink class="size-3.5" aria-hidden="true" />
+									<Link2 class="size-3.5" aria-hidden="true" />
 								</span>
-								<p class="text-text text-[11.5px] font-medium">Share page</p>
+								<p class="text-text text-[11.5px] font-medium">Share link</p>
 							</div>
 							<p class="text-overlay0 mt-2 flex-1 text-[10px] leading-5">
-								Previews the destination before the viewer continues.
+								{previewDisabled
+									? 'Redirects straight to the destination, with a deletion URL included.'
+									: 'Previews the destination before the viewer continues, with a deletion URL included.'}
 							</p>
 							<Button
-								variant="secondary"
 								size="sm"
 								class="mt-3 w-full justify-between"
-								onclick={() => void submitLink(true)}
-								loading={linkAction === 'share'}
-								disabled={!url.trim() || !protectionValid || submitting}
+								onclick={() => void submitLink()}
+								loading={submitting}
+								disabled={!url.trim() || !protectionValid || !downloadLimitValid || submitting}
 							>
-								Create share page
+								Create share link
 								<ArrowRight class="size-3.5" aria-hidden="true" />
 							</Button>
 						</div>
@@ -474,13 +517,12 @@
 					<span>Shareable with safe download headers</span>
 				{:else}
 					<span class="bg-surface2 size-0.5 rounded-full"></span>
-					<span>Every link gets a deletion URL</span>
+					<span>Every share link gets a deletion URL</span>
 				{/if}
 			</div>
 			<span class="text-overlay0 flex items-center gap-1.5 text-[9.5px]">
 				{#if mode === 'image' || mode === 'file'}
-					<kbd
-						class="rounded border border-white/[0.08] bg-white/[0.045] px-1 font-mono text-[9px]"
+					<kbd class="rounded border border-white/[0.08] bg-white/[0.045] px-1 font-mono text-[9px]"
 						>⌘V</kbd
 					>
 					paste from clipboard
@@ -499,9 +541,7 @@
 
 	<div class="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
 		<section class="card overflow-hidden" aria-labelledby="share-settings-title">
-			<div
-				class="flex items-start justify-between gap-3 border-b border-white/[0.055] p-4 sm:p-5"
-			>
+			<div class="flex items-start justify-between gap-3 border-b border-white/[0.055] p-4 sm:p-5">
 				<div class="flex items-start gap-3">
 					<span
 						class="border-mauve/15 bg-mauve/[0.06] text-mauve grid size-9 shrink-0 place-items-center rounded-xl border"
@@ -509,10 +549,7 @@
 						<Lock class="size-4" aria-hidden="true" />
 					</span>
 					<div>
-						<h2
-							id="share-settings-title"
-							class="text-[13px] font-semibold tracking-[-0.02em]"
-						>
+						<h2 id="share-settings-title" class="text-[13px] font-semibold tracking-[-0.02em]">
 							Share settings
 						</h2>
 						<p class="text-overlay0 mt-1 text-[10.5px] leading-5">
@@ -576,16 +613,77 @@
 						aria-describedby="delete-on-read-help"
 					/>
 					<div>
-						<Label
-							for="delete-on-read"
-							class="flex items-center gap-1.5 text-[11.5px] font-medium"
-						>
+						<Label for="delete-on-read" class="flex items-center gap-1.5 text-[11.5px] font-medium">
 							<Timer class="text-yellow size-3.5" aria-hidden="true" />
 							Delete after first read
 						</Label>
 						<p id="delete-on-read-help" class="text-overlay0 mt-1 text-[10px] leading-5">
 							One-time share: the upload is removed the moment it is opened or downloaded, and every
 							link stops working.
+						</p>
+					</div>
+				</div>
+
+				<div class="flex items-start gap-3 p-4 sm:px-5">
+					<Checkbox
+						id="download-limit"
+						checked={downloadLimitEnabled}
+						onCheckedChange={(checked) => toggleDownloadLimit(checked === true)}
+						class="mt-0.5"
+						aria-describedby="download-limit-help"
+					/>
+					<div class="min-w-0 flex-1">
+						<Label for="download-limit" class="flex items-center gap-1.5 text-[11.5px] font-medium">
+							<Download class="text-lavender size-3.5" aria-hidden="true" />
+							Download limit
+						</Label>
+						<p id="download-limit-help" class="text-overlay0 mt-1 text-[10px] leading-5">
+							Stop serving this share after a number of downloads. The upload stays in your gallery
+							until you delete it.
+						</p>
+						{#if downloadLimitEnabled}
+							<div class="mt-3 space-y-1.5">
+								<Label for="share-max-downloads" class="sr-only">Maximum downloads</Label>
+								<Input
+									id="share-max-downloads"
+									type="text"
+									inputmode="numeric"
+									bind:value={maxDownloads}
+									maxlength={7}
+									aria-invalid={!downloadLimitValid}
+								/>
+								{#if !downloadLimitValid}
+									<p class="text-red text-[10px]">
+										Use a whole number from 1 to {MAX_DOWNLOAD_LIMIT}.
+									</p>
+								{:else}
+									<p class="text-overlay0 text-[10px]">
+										Images, files and pastes count each raw download. Links do not have downloads.
+									</p>
+								{/if}
+							</div>
+						{/if}
+					</div>
+				</div>
+
+				<div class="flex items-start gap-3 p-4 sm:px-5">
+					<Checkbox
+						id="disable-preview"
+						checked={previewDisabled}
+						onCheckedChange={(checked) => (previewDisabled = checked === true)}
+						class="mt-0.5"
+						aria-describedby="disable-preview-help"
+					/>
+					<div>
+						<Label
+							for="disable-preview"
+							class="flex items-center gap-1.5 text-[11.5px] font-medium"
+						>
+							<EyeOff class="text-peach size-3.5" aria-hidden="true" />
+							Disable previews
+						</Label>
+						<p id="disable-preview-help" class="text-overlay0 mt-1 text-[10px] leading-5">
+							{previewDescription} Password and expiry still apply.
 						</p>
 					</div>
 				</div>
@@ -689,7 +787,7 @@
 				</span>
 				<div class="min-w-0 flex-1">
 					<p class="text-text text-[11.5px] font-semibold">ShareX &amp; XerahS</p>
-					<p class="text-overlay0 mt-0.5 text-[9.5px]">Five prefilled destinations</p>
+					<p class="text-overlay0 mt-0.5 text-[9.5px]">Four prefilled destinations</p>
 				</div>
 				<ArrowRight
 					class="text-overlay0 group-hover:text-text size-3.5 shrink-0 transition-colors"
@@ -703,15 +801,12 @@
 		<section class="mt-6" aria-labelledby="recent-uploads-title">
 			<div class="mb-3 flex items-end justify-between gap-3">
 				<div>
-					<h2
-						id="recent-uploads-title"
-						class="text-[14px] font-semibold tracking-[-0.025em]"
-					>
+					<h2 id="recent-uploads-title" class="text-[14px] font-semibold tracking-[-0.025em]">
 						Recently uploaded
 					</h2>
 					<p class="text-overlay0 mt-1 text-[10px]">
-						Your {recent.length === 1 ? 'latest upload' : `last ${recent.length} uploads`} across
-						this library.
+						Your {recent.length === 1 ? 'latest upload' : `last ${recent.length} uploads`} across this
+						library.
 					</p>
 				</div>
 				<a
@@ -792,7 +887,7 @@
 		</span>
 		<span class="flex items-center gap-1.5">
 			<Zap class="text-yellow size-3" aria-hidden="true" />
-			Short link and deletion URL included
+			Share link and deletion URL included
 		</span>
 	</div>
 </div>

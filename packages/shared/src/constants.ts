@@ -29,7 +29,7 @@ export const UPLOAD_KINDS = ['image', 'file', 'text', 'link'] as const;
 export type UploadKind = (typeof UPLOAD_KINDS)[number];
 
 /** ShareX/XerahS custom uploader destination types, mapped to an upload kind. */
-export const SHAREX_TYPES = ['image', 'file', 'text', 'shortener', 'url'] as const;
+export const SHAREX_TYPES = ['image', 'file', 'text', 'url'] as const;
 export type SharexType = (typeof SHAREX_TYPES)[number];
 
 /** 5 GiB. */
@@ -41,8 +41,11 @@ export const DEFAULT_MAX_FILE_SIZE = 25 * 1024 * 1024;
 /** 1 MiB of text per paste. */
 export const MAX_TEXT_BYTES = 1024 * 1024;
 
-/** 2048 characters per shortened URL. */
+/** 2048 characters per shared URL. */
 export const MAX_URL_LENGTH = 2048;
+
+/** Lifetime download cap accepted for a single share. */
+export const MAX_DOWNLOAD_LIMIT = 1_000_000;
 
 /** Public instance origins fit well within this limit. */
 export const PUBLIC_URL_MAX_LENGTH = 2048;
@@ -123,3 +126,11 @@ export const UPLOAD_PAGE_SIZE = 60;
 export const MAX_UPLOAD_PAGE_SIZE = 200;
 export const MAX_BULK_DELETE = 100;
 export const MAX_API_KEYS_PER_USER = 25;
+export const API_KEY_SCOPES = ['read', 'upload', 'delete'] as const;
+export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
+export const API_KEY_SCOPE_LABELS: Record<ApiKeyScope, string> = {
+	read: 'Read library',
+	upload: 'Upload & rename',
+	delete: 'Delete & empty trash',
+};
+export const TRASH_RETENTION_DAYS = 30;

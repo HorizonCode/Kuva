@@ -5,6 +5,7 @@
 	import '@fontsource/space-mono/700.css';
 	import { browser } from '$app/environment';
 	import { onNavigate } from '$app/navigation';
+	import { onMount } from 'svelte';
 	import type { InstanceSettingsDTO } from '@kuva/shared';
 	import type { Snippet } from 'svelte';
 	import Toaster from '$lib/components/Toaster.svelte';
@@ -41,6 +42,13 @@
 			} catch {
 				resolve();
 			}
+		});
+	});
+
+	onMount(() => {
+		if (!('serviceWorker' in navigator)) return;
+		void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch((error: unknown) => {
+			console.warn('[kuva] service worker registration failed', error);
 		});
 	});
 

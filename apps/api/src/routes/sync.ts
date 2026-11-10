@@ -1,5 +1,5 @@
 import type { SyncResponse } from '@kuva/shared';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNull } from 'drizzle-orm';
 import { Elysia } from 'elysia';
 import { db } from '@kuva/lib';
 import { uploads, users } from '@kuva/lib';
@@ -24,7 +24,7 @@ export function createSyncRoute(deps: SyncRouteDeps) {
 			const rows = await db
 				.select()
 				.from(uploads)
-				.where(eq(uploads.userId, user.id))
+				.where(and(eq(uploads.userId, user.id), isNull(uploads.deletedAt)))
 				.orderBy(desc(uploads.createdAt))
 				.limit(1000);
 

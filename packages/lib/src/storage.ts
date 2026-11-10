@@ -45,6 +45,10 @@ export async function removeUploadFiles(shortId: string, extension: string): Pro
 	]);
 }
 
+export async function removeThumbnail(shortId: string): Promise<void> {
+	await unlink(thumbnailPath(shortId)).catch(() => undefined);
+}
+
 export async function readOriginalFile(
 	shortId: string,
 	extension: string,

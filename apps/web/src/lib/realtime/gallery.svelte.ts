@@ -18,7 +18,19 @@ export interface UploadTask {
 export interface ShareOptions {
 	password?: string;
 	deleteOnRead?: boolean;
+	previewDisabled?: boolean;
 	expiresAt?: string;
+	maxDownloads?: number;
+}
+
+export interface UpdateShareInput {
+	name?: string;
+	shareDisabled?: boolean;
+	previewDisabled?: boolean;
+	expiresAt?: string | null;
+	sharePassword?: string | null;
+	currentSharePassword?: string;
+	maxDownloads?: number | null;
 }
 
 export type GalleryFilter = 'all' | 'image' | 'files' | 'link';
@@ -59,6 +71,9 @@ class GalleryStore {
 	search = $state('');
 	kindFilter = $state<GalleryFilter>('all');
 	selectedIds = $state<string[]>([]);
+	trashUploads = $state<UploadDTO[]>([]);
+	trashLoading = $state(false);
+	trashLoaded = $state(false);
 	liveAnnouncement = $state('');
 	private bound = false;
 	private cleanupFns: Array<() => void> = [];
@@ -119,6 +134,10 @@ class GalleryStore {
 		return this.tasks.some((task) => task.status === 'queued' || task.status === 'uploading');
 	}
 
+	get trashCount(): number {
+		return this.trashUploads.length;
+	}
+
 	bind(events: RealtimeClient): void {
 		if (this.bound) return;
 		this.bound = true;
@@ -126,7 +145,7 @@ class GalleryStore {
 			events.onAny((event) => {
 				switch (event.type) {
 					case 'upload.created': {
-						this.upsert(event.payload.upload);
+						this.upsertAny(event.payload.upload);
 						const source = event.payload.upload.source;
 						if (source === 'sharex' || source === 'xerahs') {
 							const label = source === 'xerahs' ? 'XerahS' : 'ShareX';
@@ -138,12 +157,27 @@ class GalleryStore {
 					case 'upload.processing':
 					case 'upload.processed':
 					case 'upload.updated':
-						this.upsert(event.payload.upload);
+						this.upsertAny(event.payload.upload);
 						if (event.type === 'upload.processed') this.announce('An image finished processing.');
 						break;
+					case 'upload.trashed': {
+						this.remove(event.payload.upload.id);
+						this.upsertTrash(event.payload.upload);
+						this.announce('An upload was moved to trash.');
+						break;
+					}
+					case 'upload.restored': {
+						this.removeFromTrash(event.payload.upload.id);
+						this.upsert(event.payload.upload);
+						this.announce('An upload was restored.');
+						break;
+					}
 					case 'upload.deleted': {
-						const existed = this.uploads.some((upload) => upload.id === event.payload.id);
+						const existed =
+							this.uploads.some((upload) => upload.id === event.payload.id) ||
+							this.trashUploads.some((upload) => upload.id === event.payload.id);
 						this.remove(event.payload.id);
+						this.removeFromTrash(event.payload.id);
 						if (existed) this.announce('An upload was deleted.');
 						break;
 					}
@@ -202,6 +236,12 @@ class GalleryStore {
 	}
 
 	upsert(upload: UploadDTO): void {
+		if (upload.deletedAt) {
+			this.remove(upload.id);
+			this.upsertTrash(upload);
+			return;
+		}
+		this.removeFromTrash(upload.id);
 		const index = this.uploads.findIndex((item) => item.id === upload.id);
 		if (index >= 0) {
 			this.uploads[index] = upload;
@@ -210,9 +250,104 @@ class GalleryStore {
 		}
 	}
 
+	upsertAny(upload: UploadDTO): void {
+		this.upsert(upload);
+	}
+
+	upsertTrash(upload: UploadDTO): void {
+		if (!upload.deletedAt) return;
+		const index = this.trashUploads.findIndex((item) => item.id === upload.id);
+		if (index >= 0) {
+			this.trashUploads[index] = upload;
+		} else {
+			this.trashUploads = [upload, ...this.trashUploads];
+		}
+		this.trashUploads.sort(
+			(a, b) =>
+				new Date(b.deletedAt ?? b.updatedAt).getTime() -
+				new Date(a.deletedAt ?? a.updatedAt).getTime(),
+		);
+	}
+
 	remove(id: string): void {
 		this.uploads = this.uploads.filter((upload) => upload.id !== id);
 		this.selectedIds = this.selectedIds.filter((selected) => selected !== id);
+	}
+
+	removeFromTrash(id: string): void {
+		this.trashUploads = this.trashUploads.filter((upload) => upload.id !== id);
+	}
+
+	async loadTrash(force = false): Promise<void> {
+		if (this.trashLoading) return;
+		if (this.trashLoaded && !force) return;
+		this.trashLoading = true;
+		try {
+			const { data, error } = await getApi().api.uploads.get({ query: { trash: true } });
+			if (error || !data) {
+				toasts.error('Could not load trash', apiErrorMessage(error, 'Try again.'));
+				return;
+			}
+			this.trashUploads = data.uploads;
+			this.trashLoaded = true;
+		} catch (error) {
+			toasts.error('Could not load trash', apiErrorMessage(error, 'Try again.'));
+		} finally {
+			this.trashLoading = false;
+		}
+	}
+
+	async restoreFromTrash(id: string): Promise<boolean> {
+		try {
+			const { data, error } = await getApi().api.uploads({ id }).restore.post();
+			if (error || !data) {
+				toasts.error('Restore failed', apiErrorMessage(error, 'The upload is still in trash.'));
+				return false;
+			}
+			this.removeFromTrash(id);
+			this.upsert(data);
+			toasts.success('Upload restored', data.name);
+			return true;
+		} catch (error) {
+			toasts.error('Restore failed', apiErrorMessage(error, 'The upload is still in trash.'));
+			return false;
+		}
+	}
+
+	async deletePermanently(id: string): Promise<boolean> {
+		try {
+			const { error } = await getApi().api.uploads({ id }).permanent.delete();
+			if (error) {
+				toasts.error('Delete failed', apiErrorMessage(error, 'The upload is still in trash.'));
+				return false;
+			}
+			this.removeFromTrash(id);
+			toasts.success('Upload permanently deleted');
+			return true;
+		} catch (error) {
+			toasts.error('Delete failed', apiErrorMessage(error, 'The upload is still in trash.'));
+			return false;
+		}
+	}
+
+	async emptyTrash(): Promise<boolean> {
+		try {
+			const response = await fetch(`${getApiBaseUrl()}/api/uploads/trash`, {
+				method: 'DELETE',
+				credentials: 'include',
+			});
+			if (!response.ok) {
+				const text = await response.text();
+				toasts.error('Empty trash failed', readServerError(text, 'Try again.'));
+				return false;
+			}
+			this.trashUploads = [];
+			toasts.success('Trash emptied');
+			return true;
+		} catch (error) {
+			toasts.error('Empty trash failed', apiErrorMessage(error, 'Try again.'));
+			return false;
+		}
 	}
 
 	setSelected(id: string, selected: boolean): void {
@@ -237,19 +372,23 @@ class GalleryStore {
 
 	async deleteOne(id: string): Promise<boolean> {
 		const snapshot = [...this.uploads];
+		const trashSnapshot = [...this.trashUploads];
 		const upload = snapshot.find((item) => item.id === id);
 		this.remove(id);
+		if (upload) this.upsertTrash({ ...upload, deletedAt: new Date().toISOString() });
 		try {
 			const { error } = await getApi().api.uploads({ id }).delete();
 			if (error) {
 				this.uploads = snapshot;
+				this.trashUploads = trashSnapshot;
 				toasts.error('Delete failed', apiErrorMessage(error, 'The upload was restored.'));
 				return false;
 			}
-			toasts.success('Upload deleted', upload?.name);
+			toasts.success('Moved to trash', upload?.name);
 			return true;
 		} catch (error) {
 			this.uploads = snapshot;
+			this.trashUploads = trashSnapshot;
 			toasts.error('Delete failed', apiErrorMessage(error, 'The upload was restored.'));
 			return false;
 		}
@@ -259,19 +398,24 @@ class GalleryStore {
 		const ids = [...this.selectedIds];
 		if (ids.length === 0) return false;
 		const snapshot = [...this.uploads];
+		const trashSnapshot = [...this.trashUploads];
+		const deletedAt = new Date().toISOString();
+		for (const upload of this.selected) this.upsertTrash({ ...upload, deletedAt });
 		this.uploads = this.uploads.filter((upload) => !ids.includes(upload.id));
 		this.selectedIds = [];
 		try {
 			const { error } = await getApi().api.uploads['bulk-delete'].post({ ids });
 			if (error) {
 				this.uploads = snapshot;
+				this.trashUploads = trashSnapshot;
 				toasts.error('Bulk delete failed', apiErrorMessage(error, 'Your uploads were restored.'));
 				return false;
 			}
-			toasts.success(`${ids.length} ${ids.length === 1 ? 'upload' : 'uploads'} deleted`);
+			toasts.success(`${ids.length} ${ids.length === 1 ? 'upload' : 'uploads'} moved to trash`);
 			return true;
 		} catch (error) {
 			this.uploads = snapshot;
+			this.trashUploads = trashSnapshot;
 			toasts.error('Bulk delete failed', apiErrorMessage(error, 'Your uploads were restored.'));
 			return false;
 		}
@@ -299,6 +443,41 @@ class GalleryStore {
 			this.upsert(previous);
 			toasts.error('Rename failed', apiErrorMessage(error, 'The old name was restored.'));
 			return false;
+		}
+	}
+
+	async updateShare(
+		id: string,
+		input: UpdateShareInput,
+	): Promise<{ upload: UploadDTO } | { error: string }> {
+		const previous = this.uploads.find((upload) => upload.id === id);
+		if (!previous) return { error: 'Upload not found.' };
+		const optimistic: UploadDTO = {
+			...previous,
+			...(input.name !== undefined ? { name: input.name } : {}),
+			...(input.shareDisabled !== undefined ? { shareDisabled: input.shareDisabled } : {}),
+			...(input.previewDisabled !== undefined ? { previewDisabled: input.previewDisabled } : {}),
+			...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
+			...(input.maxDownloads !== undefined ? { maxDownloads: input.maxDownloads } : {}),
+			...(input.sharePassword !== undefined
+				? {
+						passwordProtected: input.sharePassword !== null,
+						thumbnailUrl: input.sharePassword !== null ? null : previous.thumbnailUrl,
+					}
+				: {}),
+		};
+		this.upsert(optimistic);
+		try {
+			const { data, error } = await getApi().api.uploads({ id }).patch(input);
+			if (error || !data) {
+				this.upsert(previous);
+				return { error: apiErrorMessage(error, 'Share settings could not be saved.') };
+			}
+			this.upsert(data);
+			return { upload: data };
+		} catch (error) {
+			this.upsert(previous);
+			return { error: apiErrorMessage(error, 'Share settings could not be saved.') };
 		}
 	}
 
@@ -358,16 +537,12 @@ class GalleryStore {
 		return this.sendRaw('/api/upload/text', text, 'text/plain', 'Text uploaded', options);
 	}
 
-	async createLink(
-		url: string,
-		mode: 'short' | 'share' = 'short',
-		options?: ShareOptions,
-	): Promise<boolean> {
+	async createLink(url: string, options?: ShareOptions): Promise<boolean> {
 		return this.sendRaw(
-			mode === 'share' ? '/api/share' : '/api/shorten',
+			'/api/share',
 			new URLSearchParams({ url }).toString(),
 			'application/x-www-form-urlencoded',
-			mode === 'share' ? 'Share page created' : 'Short link created',
+			'Share link created',
 			options,
 		);
 	}
@@ -386,7 +561,11 @@ class GalleryStore {
 			};
 			if (options?.password) headers['X-Kuva-Share-Password'] = options.password;
 			if (options?.deleteOnRead) headers['X-Kuva-Delete-On-Read'] = '1';
+			if (options?.previewDisabled) headers['X-Kuva-No-Preview'] = '1';
 			if (options?.expiresAt) headers['X-Kuva-Expires-At'] = options.expiresAt;
+			if (options?.maxDownloads) {
+				headers['X-Kuva-Max-Downloads'] = String(options.maxDownloads);
+			}
 			const response = await fetch(`${getApiBaseUrl()}${path}`, {
 				method: 'POST',
 				credentials: 'include',
@@ -426,7 +605,11 @@ class GalleryStore {
 			xhr.setRequestHeader('X-Kuva-Source', 'web');
 			if (options?.password) xhr.setRequestHeader('X-Kuva-Share-Password', options.password);
 			if (options?.deleteOnRead) xhr.setRequestHeader('X-Kuva-Delete-On-Read', '1');
+			if (options?.previewDisabled) xhr.setRequestHeader('X-Kuva-No-Preview', '1');
 			if (options?.expiresAt) xhr.setRequestHeader('X-Kuva-Expires-At', options.expiresAt);
+			if (options?.maxDownloads) {
+				xhr.setRequestHeader('X-Kuva-Max-Downloads', String(options.maxDownloads));
+			}
 
 			xhr.upload.addEventListener('progress', (event) => {
 				if (!event.lengthComputable) return;

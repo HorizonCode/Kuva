@@ -17,12 +17,24 @@
 		UserRound,
 		Zap,
 	} from '@lucide/svelte';
-	import type { ApiKeyDTO, SessionDTO, SharexConfig, SharexType } from '@kuva/shared';
-	import { formatBytes, formatDate, relativeTime } from '@kuva/shared';
+	import {
+		API_KEY_SCOPES,
+		API_KEY_SCOPE_LABELS,
+		formatBytes,
+		formatDate,
+		relativeTime,
+		type ApiKeyCreateResponse,
+		type ApiKeyDTO,
+		type ApiKeyScope,
+		type SessionDTO,
+		type SharexConfig,
+		type SharexType,
+	} from '@kuva/shared';
 	import { apiErrorMessage, getApi, getApiBaseUrl } from '$lib/api';
 	import { auth } from '$lib/auth.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import { Button as UiButton } from '$lib/components/ui/button';
+	import { Checkbox } from '$lib/components/ui/checkbox';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import PageHeader from '$lib/components/PageHeader.svelte';
 	import Sheet from '$lib/components/Sheet.svelte';
@@ -35,11 +47,13 @@
 	import { cn, copyText, downloadTextFile } from '$lib/utils';
 	import { instance } from '$lib/instance.svelte';
 
-	type TabId = 'overview' | 'keys' | 'sessions' | 'sharex';
+	type TabId = 'overview' | 'security' | 'keys' | 'sessions' | 'sharex';
+	type KeyExpiry = 'never' | '30' | '90' | '365';
 	type UploaderClient = 'sharex' | 'xerahs';
 
 	const tabs = [
 		{ id: 'overview' as const, label: 'Overview', icon: UserRound },
+		{ id: 'security' as const, label: 'Security', icon: ShieldCheck },
 		{ id: 'keys' as const, label: 'API keys', icon: KeyRound },
 		{ id: 'sessions' as const, label: 'Sessions', icon: Monitor },
 		{ id: 'sharex' as const, label: 'Uploaders', icon: Zap },
@@ -57,6 +71,8 @@
 
 	let createKeyOpen = $state(false);
 	let keyName = $state('Personal key');
+	let keyScopes = $state<ApiKeyScope[]>([...API_KEY_SCOPES]);
+	let keyExpiry = $state<KeyExpiry>('never');
 	let creatingKey = $state(false);
 	let createdSecret = $state<string | null>(null);
 	let createdSecretOpen = $state(false);
@@ -66,6 +82,11 @@
 
 	let revokeSessionTarget = $state<SessionDTO | null>(null);
 	let revokingSession = $state(false);
+	let currentPassword = $state('');
+	let newPassword = $state('');
+	let confirmPassword = $state('');
+	let changingPassword = $state(false);
+	let passwordError = $state<string | null>(null);
 	let signOutAllOpen = $state(false);
 	let signingOutAll = $state(false);
 
@@ -83,8 +104,7 @@
 		{ id: 'image', label: 'Images', hint: 'Screenshots' },
 		{ id: 'file', label: 'Files', hint: 'Any file' },
 		{ id: 'text', label: 'Text', hint: 'Paste text' },
-		{ id: 'shortener', label: 'Shortener', hint: 'Short links' },
-		{ id: 'url', label: 'URL sharing', hint: 'Share pages' },
+		{ id: 'url', label: 'Links', hint: 'Share links' },
 	];
 
 	let activeUploaderClient = $state<UploaderClient>('sharex');
@@ -96,6 +116,9 @@
 	let generatingSharex = $state(false);
 
 	const currentSessions = $derived(sessions.filter((session) => !session.current));
+	const activeApiKeys = $derived(
+		apiKeys.filter((key) => !key.expiresAt || new Date(key.expiresAt).getTime() > Date.now()),
+	);
 	const currentSharexConfigs = $derived(sharexConfigs[activeUploaderClient]);
 	const sharexEntry = $derived(currentSharexConfigs[activeSharexType] ?? null);
 	const sharexConfig = $derived(sharexEntry?.config ?? null);
@@ -195,19 +218,73 @@
 		event.preventDefault();
 		creatingKey = true;
 		try {
-			const { data, error } = await getApi().api.keys.post({ name: keyName.trim() || 'API key' });
-			if (error || !data) throw new Error(apiErrorMessage(error, 'Could not create an API key.'));
+			if (keyScopes.length === 0) throw new Error('Choose at least one scope.');
+			const response = await fetch(`${getApiBaseUrl()}/api/keys`, {
+				method: 'POST',
+				credentials: 'include',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					name: keyName.trim() || 'API key',
+					scopes: keyScopes,
+					expiresInDays: keyExpiry === 'never' ? undefined : Number(keyExpiry),
+				}),
+			});
+			const data = (await response.json().catch(() => null)) as
+				ApiKeyCreateResponse | { message?: string } | null;
+			if (!response.ok || !data || !('apiKey' in data)) {
+				throw new Error(data && 'message' in data ? data.message : 'Could not create an API key.');
+			}
 			apiKeys = [data.apiKey, ...apiKeys.filter((key) => key.id !== data.apiKey.id)];
 			createdSecret = data.secret;
 			createdSecretLabel = data.apiKey.name;
 			createKeyOpen = false;
 			createdSecretOpen = true;
 			keyName = 'Personal key';
+			keyScopes = [...API_KEY_SCOPES];
+			keyExpiry = 'never';
 			toasts.success('API key created', 'Copy the secret now — it is shown only once.');
 		} catch (error) {
 			toasts.error('Could not create API key', apiErrorMessage(error));
 		} finally {
 			creatingKey = false;
+		}
+	}
+
+	function toggleKeyScope(scope: ApiKeyScope, checked: boolean): void {
+		keyScopes = checked
+			? [...new Set([...keyScopes, scope])]
+			: keyScopes.filter((value) => value !== scope);
+	}
+
+	async function changePassword(event: SubmitEvent): Promise<void> {
+		event.preventDefault();
+		passwordError = null;
+		if (newPassword !== confirmPassword) {
+			passwordError = 'The new passwords do not match.';
+			return;
+		}
+		changingPassword = true;
+		try {
+			const { data, error } = await getApi().api.auth.password.post({
+				currentPassword,
+				newPassword,
+			});
+			if (error || !data)
+				throw new Error(apiErrorMessage(error, 'Could not change your password.'));
+			currentPassword = '';
+			newPassword = '';
+			confirmPassword = '';
+			await loadSessions();
+			toasts.success(
+				'Password changed',
+				data.revoked > 0
+					? `${data.revoked} other ${data.revoked === 1 ? 'session was' : 'sessions were'} signed out.`
+					: 'You stay signed in on this device.',
+			);
+		} catch (error) {
+			passwordError = apiErrorMessage(error, 'Could not change your password.');
+		} finally {
+			changingPassword = false;
 		}
 	}
 
@@ -463,7 +540,18 @@
 								<KeyRound class="text-mauve size-3.5" aria-hidden="true" />
 								API keys
 							</span>
-							<span class="text-overlay0 text-[10px]">{apiKeys.length} active</span>
+							<span class="text-overlay0 text-[10px]">{activeApiKeys.length} active</span>
+						</button>
+						<button
+							type="button"
+							class="hover:bg-surface0/40 flex w-full items-center justify-between rounded-lg px-2 py-2.5 text-left transition-colors"
+							onclick={() => selectTab('security')}
+						>
+							<span class="text-subtext0 flex items-center gap-2 text-xs">
+								<ShieldCheck class="text-mauve size-3.5" aria-hidden="true" />
+								Password
+							</span>
+							<span class="text-overlay0 text-[10px]">Manage</span>
 						</button>
 						<button
 							type="button"
@@ -517,6 +605,85 @@
 					</UiButton>
 				</div>
 			</div>
+		</div>
+	{:else if activeTab === 'security'}
+		<div
+			id="settings-panel-security"
+			role="tabpanel"
+			aria-labelledby="settings-tab-security"
+			tabindex="0"
+			class="page-enter max-w-2xl"
+		>
+			<div class="card p-5 sm:p-6">
+				<div class="flex items-start gap-3">
+					<span
+						class="border-mauve/20 bg-mauve/8 text-mauve grid size-10 shrink-0 place-items-center rounded-xl border"
+					>
+						<ShieldCheck class="size-4" aria-hidden="true" />
+					</span>
+					<div>
+						<h2 class="text-sm font-semibold">Change password</h2>
+						<p class="text-subtext0 mt-1 text-[11px] leading-5">
+							Other browsers will be signed out. This session stays active so you can keep working.
+						</p>
+					</div>
+				</div>
+				<form class="mt-5 space-y-4" onsubmit={changePassword}>
+					<div class="space-y-1.5">
+						<Label for="current-password">Current password</Label>
+						<Input
+							id="current-password"
+							type="password"
+							bind:value={currentPassword}
+							autocomplete="current-password"
+							required
+							maxlength={200}
+						/>
+					</div>
+					<div class="grid gap-4 sm:grid-cols-2">
+						<div class="space-y-1.5">
+							<Label for="new-password">New password</Label>
+							<Input
+								id="new-password"
+								type="password"
+								bind:value={newPassword}
+								autocomplete="new-password"
+								required
+								minlength={8}
+								maxlength={200}
+							/>
+						</div>
+						<div class="space-y-1.5">
+							<Label for="confirm-password">Confirm new password</Label>
+							<Input
+								id="confirm-password"
+								type="password"
+								bind:value={confirmPassword}
+								autocomplete="new-password"
+								required
+								minlength={8}
+								maxlength={200}
+							/>
+						</div>
+					</div>
+					{#if passwordError}
+						<p class="text-red text-[11px]" role="alert">{passwordError}</p>
+					{/if}
+					<div class="flex justify-end">
+						<Button
+							type="submit"
+							loading={changingPassword}
+							disabled={!currentPassword || newPassword.length < 8 || !confirmPassword}
+						>
+							Update password
+						</Button>
+					</div>
+				</form>
+			</div>
+			<p class="text-overlay0 mt-3 text-[10px] leading-5">
+				Use at least 8 characters. API keys and uploader configs keep working, so revoke any
+				unrecognized keys from the API keys tab.
+			</p>
 		</div>
 	{:else if activeTab === 'keys'}
 		<div
@@ -607,7 +774,17 @@
 												? `Last used ${relativeTime(key.lastUsedAt)}`
 												: 'Never used'}</span
 										>
+										<span
+											>{key.expiresAt
+												? new Date(key.expiresAt).getTime() <= Date.now()
+													? 'Expired'
+													: `Expires ${formatDate(key.expiresAt)}`
+												: 'Never expires'}</span
+										>
 									</div>
+									<p class="text-overlay0 mt-1 text-[9.5px]">
+										{key.scopes.map((scope) => API_KEY_SCOPE_LABELS[scope]).join(' · ')}
+									</p>
 								</div>
 								<Button
 									variant="danger"
@@ -723,7 +900,8 @@
 				{/if}
 			</div>
 			<p class="text-overlay0 mt-3 text-[10px]">
-				Changing your password or disabling an account signs out every session immediately.
+				Changing your password signs out every other session. Disabling an account signs out every
+				session immediately.
 			</p>
 		</div>
 	{:else}
@@ -913,10 +1091,49 @@
 					data-autofocus
 				/>
 			</div>
+			<div class="space-y-2">
+				<Label>Permissions</Label>
+				{#each API_KEY_SCOPES as scope (scope)}
+					<label
+						class="flex cursor-pointer items-start gap-2.5 rounded-lg border border-white/[0.06] bg-white/[0.018] p-2.5"
+					>
+						<Checkbox
+							checked={keyScopes.includes(scope)}
+							onCheckedChange={(checked) => toggleKeyScope(scope, checked === true)}
+							class="mt-0.5"
+						/>
+						<span>
+							<span class="text-text block text-[11px] font-medium">
+								{API_KEY_SCOPE_LABELS[scope]}
+							</span>
+							<span class="text-overlay0 mt-0.5 block text-[9.5px] leading-4">
+								{scope === 'read'
+									? 'List and inspect uploads.'
+									: scope === 'upload'
+										? 'Create uploads and rename existing ones.'
+										: 'Move uploads to trash, restore, and permanently delete.'}
+							</span>
+						</span>
+					</label>
+				{/each}
+			</div>
+			<div class="space-y-1.5">
+				<Label for="key-expiry">Expires</Label>
+				<select
+					id="key-expiry"
+					bind:value={keyExpiry}
+					class="border-surface1/60 bg-surface0/60 text-text focus-visible:border-mauve h-9 w-full rounded-lg border px-3 text-[12px] outline-none"
+				>
+					<option value="never">Never</option>
+					<option value="30">After 30 days</option>
+					<option value="90">After 90 days</option>
+					<option value="365">After 1 year</option>
+				</select>
+			</div>
 			<div class="rounded-xl border border-white/[0.055] bg-white/[0.018] p-3.5">
 				<p class="text-subtext0 text-[10.5px] leading-5">
-					Use the secret with the <code class="text-mauve font-mono">X-API-Key</code> header. It can upload,
-					list and delete content as your account.
+					Use the secret with the <code class="text-mauve font-mono">X-API-Key</code> header. The key
+					can only perform the permissions you selected.
 				</p>
 			</div>
 		</div>
@@ -927,7 +1144,9 @@
 				onclick={() => (createKeyOpen = false)}
 				disabled={creatingKey}>Cancel</Button
 			>
-			<Button type="submit" loading={creatingKey}>Create key</Button>
+			<Button type="submit" loading={creatingKey} disabled={keyScopes.length === 0}>
+				Create key
+			</Button>
 		</div>
 	</form>
 </Sheet>

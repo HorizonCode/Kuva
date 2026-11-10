@@ -23,7 +23,7 @@ The repository is a Bun workspace. Run the commands below from the repository ro
                             (named volume: originals + thumbs)
 ```
 
-The API owns uploads, sessions, API keys and realtime. A separate cleanup worker removes expired uploads and frees their quota. Admin-issued invitation codes live in DragonflyDB with per-code TTLs; only their SHA-256 hashes are stored. The web app is a SvelteKit frontend that talks to the API through Eden Treaty. Public share pages (`/i/...`, `/f/...`, `/p/...` and `/l/...`) are rendered server-side by the web app so they use the same components and theme as the rest of Kuva. The API provides the page data (`GET /api/shares/:shortId`), raw bytes (`.../raw`), thumbnails (`/t/...`), short-link redirects (`/s/...`) and Open Graph cards. The bundled Caddy service publishes web and API together on one origin and splits those paths accordingly.
+The API owns uploads, sessions, API keys and realtime. A separate cleanup worker removes expired uploads and frees their quota. Admin-issued invitation codes live in DragonflyDB with per-code TTLs; only their SHA-256 hashes are stored. The web app is a SvelteKit frontend that talks to the API through Eden Treaty. Public share pages (`/i/...`, `/f/...`, `/p/...` and `/l/...`) are rendered server-side by the web app so they use the same components and theme as the rest of Kuva. The API provides the page data (`GET /api/shares/:shortId`), raw bytes (`.../raw`), thumbnails (`/t/...`) and Open Graph cards. The bundled Caddy service publishes web and API together on one origin and splits those paths accordingly.
 
 ## Local development without Docker
 
@@ -50,7 +50,7 @@ To reset local development state, run `bun run dev:reset`. It stops the dev serv
 
 `docker-compose.dev.yml` publishes Postgres on `POSTGRES_PORT` (default `5432`) and runs `docker/init-test-db.sql` once to create `kuva_test`. If another Postgres already uses 5432, change `POSTGRES_PORT`, `DATABASE_URL` and `TEST_DATABASE_URL` together.
 
-`bun run dev` starts the API, web app and cleanup worker with hot reload and passes the root environment through. Vite serves the public `:3001` origin, renders `/i`, `/f`, `/p` and `/l` through SvelteKit, and proxies `/api`, `/t`, `/s`, `/og-card.png`, raw download paths and the realtime WebSocket to an internal API on `:3002`. This also avoids inheriting a stray `PORT` from your shell. Individual workspaces:
+`bun run dev` starts the API, web app and cleanup worker with hot reload and passes the root environment through. Vite serves the public `:3001` origin, renders `/i`, `/f`, `/p` and `/l` through SvelteKit, and proxies `/api`, `/t`, `/og-card.png`, raw download paths and the realtime WebSocket to an internal API on `:3002`. This also avoids inheriting a stray `PORT` from your shell. Individual workspaces:
 
 ```bash
 bun run --cwd apps/api dev   # API on :3001
@@ -102,8 +102,12 @@ bun test
 - magic-byte rejection of non-images (renamed files are not enough);
 - arbitrary file upload/download headers;
 - text paste naming, escaped HTML and raw text delivery;
-- URL shortening and redirect behavior;
+- URL share-link creation and share-page rendering;
 - password-protected images encrypted at rest, unlock form/cookie and decrypted delivery;
+- post-upload share management: disabling/re-enabling links, editing expiry, setting, rotating and removing passwords with re-encryption;
+- view counting for images, files, pastes and links;
+- lifetime download limits enforced atomically on file, image and paste deliveries;
+- preview-free image, file, paste and link shares that redirect to their content or destination;
 - expiry storage, access before expiry and `404` after expiry;
 - rejection of past or invalid expiry timestamps;
 - cleanup of expired rows, originals, thumbnails and quota usage while active shares remain;
@@ -111,7 +115,7 @@ bun test
 - protected paste/link encryption with no plaintext preview or target in the DTO;
 - invitation code creation, rate-limited pre-registration verification, timed expiry metadata, single-use registration, rollback after a duplicate username, admin-only access and live creation/revocation events delivered to every admin;
 - one-time proof-of-work browser checks on login, invitation verification and registration, including canvas/WebGL, interaction, timing, automation, tamper and replay rejection;
-- `.sxcu` generation for all five ShareX destination types and XerahS source tracking;
+- `.sxcu` generation for all four ShareX destination types and XerahS source tracking;
 - authenticated WebSocket delivery only to the uploader's private channel;
 - rejection of unauthenticated WebSocket upgrades.
 
@@ -170,9 +174,9 @@ docker-compose.dev.yml Postgres + DragonflyDB, with kuva_test
 - **Rate limits:** failed logins per IP+username, invitation-code checks per IP, and uploads per user, plus per-socket message budgets.
 - **Bot checks:** login, invitation verification and registration require a signed, expiring proof-of-work challenge plus local canvas/WebGL, interaction and timing checks. The browser solves the proof with Web Crypto; there is no third-party captcha, tracker or remote request. Client signals are friction, not a trusted hardware attestation, so rate limits remain authoritative.
 - **CORS/WS:** the public URL from Admin → Instance → Network is accepted, with `BASE_URL`/`WEB_ORIGIN` as the fallback; WebSocket upgrades validate the session and origin.
-- **Public by short link:** `/i`, `/t`, `/f`, `/p`, `/s` and `/l` routes are intentionally unauthenticated so links work. The short ID is the capability; treat it accordingly. Deleting an upload invalidates it.
+- **Public by share link:** `/i`, `/t`, `/f`, `/p` and `/l` routes are intentionally unauthenticated so links work. The short ID is the capability; treat it accordingly. Deleting an upload invalidates it.
 - **Protected shares:** password-protected content is encrypted at rest with AES-256-GCM using a scrypt-derived key that is never persisted. Only an Argon2id password hash and salt are stored. After unlock, an HttpOnly cookie carries the wrapped key for that share for 30 minutes. One-time shares are claimed atomically on first read and deleted with their files.
-- **Safe content types:** images are re-encoded and served inline; arbitrary files always download with `Content-Disposition: attachment` and `nosniff`; pastes are escaped on their HTML page; short links only accept `http`/`https`.
+- **Safe content types:** images are re-encoded and served inline; arbitrary files always download with `Content-Disposition: attachment` and `nosniff`; pastes are escaped on their HTML page; URL share links only accept `http`/`https`.
 
 Never expose the PostgreSQL port publicly. The production compose does not publish it.
 

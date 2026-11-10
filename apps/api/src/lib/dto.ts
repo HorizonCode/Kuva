@@ -77,15 +77,13 @@ export function toAdminActivityDTO(row: AdminActivityRow): AdminActivityDTO {
 
 export function toUploadDTO(row: UploadRow, baseUrl: string): UploadDTO {
 	const prefix =
-		row.kind === 'image' ? 'i' : row.kind === 'file' ? 'f' : row.kind === 'text' ? 'p' : 's';
-	const publicUrl =
-		row.kind === 'link' ? `${baseUrl}/s/${row.shortId}` : `${baseUrl}/${prefix}/${row.shortId}`;
-	const pageUrl = row.kind === 'link' ? `${baseUrl}/l/${row.shortId}` : publicUrl;
+		row.kind === 'image' ? 'i' : row.kind === 'file' ? 'f' : row.kind === 'text' ? 'p' : 'l';
+	const publicUrl = `${baseUrl}/${prefix}/${row.shortId}`;
 	const passwordProtected = row.passwordHash !== null;
 	const rawUrl =
 		row.kind === 'link'
 			? passwordProtected
-				? pageUrl
+				? publicUrl
 				: (row.targetUrl ?? '')
 			: `${baseUrl}/${prefix}/${row.shortId}/raw`;
 
@@ -105,14 +103,19 @@ export function toUploadDTO(row: UploadRow, baseUrl: string): UploadDTO {
 		textPreview: passwordProtected ? null : row.textContent ? row.textContent.slice(0, 280) : null,
 		targetUrl: passwordProtected ? null : row.targetUrl,
 		views: Number(row.views),
+		downloads: Number(row.downloads),
+		maxDownloads: row.maxDownloads,
 		status: row.status,
 		source: row.source,
 		passwordProtected,
 		deleteOnRead: row.deleteOnRead,
+		previewDisabled: row.previewDisabled,
+		shareDisabled: row.shareDisabled,
 		expiresAt: isoOrNull(row.expiresAt),
+		deletedAt: isoOrNull(row.deletedAt),
 		url: publicUrl,
 		rawUrl,
-		pageUrl,
+		pageUrl: publicUrl,
 		downloadUrl: row.kind === 'link' ? null : `${baseUrl}/${prefix}/${row.shortId}/raw`,
 		thumbnailUrl:
 			row.kind === 'image' && !passwordProtected && !row.deleteOnRead
@@ -128,6 +131,8 @@ export function toApiKeyDTO(row: ApiKeyRow): ApiKeyDTO {
 		id: row.id,
 		name: row.name,
 		prefix: row.prefix,
+		scopes: row.scopes,
+		expiresAt: isoOrNull(row.expiresAt),
 		createdAt: iso(row.createdAt),
 		lastUsedAt: isoOrNull(row.lastUsedAt),
 	};

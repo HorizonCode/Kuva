@@ -67,6 +67,16 @@ export const load: PageServerLoad = async ({ params, request, fetch, setHeaders,
 	const share = (await response.json()) as PublicShareDTO;
 	if (share.kind !== kind) error(404, 'Share not found');
 
+	setHeaders({ 'cache-control': 'private, no-store' });
+	if (share.previewDisabled && share.status === 'ready' && !share.locked && !share.oneTimePreview) {
+		if (share.kind === 'link') {
+			if (!share.targetUrl) error(404, 'Share not found');
+			redirect(302, share.targetUrl);
+		}
+		const download = share.kind === 'image' || share.kind === 'text' ? '?download=1' : '';
+		redirect(302, `/${params.type}/${share.shortId}/raw${download}`);
+	}
+
 	const fullscreen =
 		!share.locked &&
 		!share.oneTimePreview &&
@@ -77,7 +87,6 @@ export const load: PageServerLoad = async ({ params, request, fetch, setHeaders,
 					typeof share.text === 'string' ||
 					share.archive !== undefined)));
 
-	setHeaders({ 'cache-control': 'private, no-store' });
 	return { share, fullscreen };
 };
 

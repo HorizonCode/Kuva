@@ -61,16 +61,20 @@ function tokenWrappingKey(): Buffer {
  * The unlock cookie carries the password-derived content key, encrypted with
  * SESSION_SECRET and bound to this share. The key is never stored in the DB.
  */
-export function createUnlockToken(shortId: string, key: Buffer): string {
+export function createUnlockToken(shortId: string, key: Buffer, salt: string): string {
 	const expires = Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS;
 	const iv = randomBytes(IV_BYTES);
 	const cipher = createCipheriv('aes-256-gcm', tokenWrappingKey(), iv);
-	cipher.setAAD(Buffer.from(`${shortId}:${expires}`));
+	cipher.setAAD(Buffer.from(`${shortId}:${expires}:${salt}`));
 	const wrapped = Buffer.concat([cipher.update(key), cipher.final()]);
 	return `${expires}.${Buffer.concat([iv, cipher.getAuthTag(), wrapped]).toString('base64url')}`;
 }
 
-export function readUnlockToken(shortId: string, token: string): Buffer | null {
+export function readUnlockToken(
+	shortId: string,
+	token: string,
+	salt: string | null,
+): Buffer | null {
 	const [expiresRaw, body] = token.split('.', 2);
 	const expires = Number(expiresRaw);
 	if (!Number.isInteger(expires) || expires < Math.floor(Date.now() / 1000) || !body) {
@@ -81,7 +85,7 @@ export function readUnlockToken(shortId: string, token: string): Buffer | null {
 
 	try {
 		const decipher = createDecipheriv('aes-256-gcm', tokenWrappingKey(), raw.subarray(0, IV_BYTES));
-		decipher.setAAD(Buffer.from(`${shortId}:${expires}`));
+		decipher.setAAD(Buffer.from(`${shortId}:${expires}:${salt ?? ''}`));
 		decipher.setAuthTag(raw.subarray(IV_BYTES, IV_BYTES + TAG_BYTES));
 		const key = Buffer.concat([
 			decipher.update(raw.subarray(IV_BYTES + TAG_BYTES)),
@@ -126,7 +130,11 @@ export function readCookie(request: Request, name: string): string | undefined {
 	return undefined;
 }
 
-export function readUnlockKey(request: Request, shortId: string): Buffer | null {
+export function readUnlockKey(
+	request: Request,
+	shortId: string,
+	salt: string | null,
+): Buffer | null {
 	const token = readCookie(request, unlockCookieName(shortId));
-	return token ? readUnlockToken(shortId, token) : null;
+	return token ? readUnlockToken(shortId, token, salt) : null;
 }

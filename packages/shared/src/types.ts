@@ -8,6 +8,7 @@ import {
 	INSTANCE_BORDER_RADIUS_MAX,
 	INSTANCE_BORDER_RADIUS_MIN,
 	INSTANCE_CORNER_SHAPES,
+	API_KEY_SCOPES,
 	INVITATION_STATUSES,
 	PUBLIC_URL_MAX_LENGTH,
 	SHAREX_TYPES,
@@ -22,6 +23,7 @@ import {
 export const UserRoleSchema = Type.Union(USER_ROLES.map((role) => Type.Literal(role)));
 export const UploadStatusSchema = Type.Union(UPLOAD_STATUSES.map((status) => Type.Literal(status)));
 export const UploadSourceSchema = Type.Union(UPLOAD_SOURCES.map((source) => Type.Literal(source)));
+export const ApiKeyScopeSchema = Type.Union(API_KEY_SCOPES.map((scope) => Type.Literal(scope)));
 export const UploadKindSchema = Type.Union(UPLOAD_KINDS.map((kind) => Type.Literal(kind)));
 export const SharexTypeSchema = Type.Union(SHAREX_TYPES.map((type) => Type.Literal(type)));
 
@@ -118,9 +120,13 @@ export const UploadDTOSchema = Type.Object({
 	textPreview: Type.Union([Type.String(), Type.Null()]),
 	targetUrl: Type.Union([Type.String(), Type.Null()]),
 	views: Type.Number(),
+	downloads: Type.Number(),
+	maxDownloads: Type.Union([Type.Number(), Type.Null()]),
 	status: UploadStatusSchema,
 	passwordProtected: Type.Boolean(),
 	deleteOnRead: Type.Boolean(),
+	previewDisabled: Type.Boolean(),
+	shareDisabled: Type.Boolean(),
 	expiresAt: Type.Union([Type.String(), Type.Null()]),
 	source: UploadSourceSchema,
 	url: Type.String(),
@@ -128,6 +134,7 @@ export const UploadDTOSchema = Type.Object({
 	pageUrl: Type.String(),
 	downloadUrl: Type.Union([Type.String(), Type.Null()]),
 	thumbnailUrl: Type.Union([Type.String(), Type.Null()]),
+	deletedAt: Type.Union([Type.String(), Type.Null()]),
 	createdAt: Type.String(),
 	updatedAt: Type.String(),
 });
@@ -187,6 +194,7 @@ export const PublicShareDTOSchema = Type.Object({
 	createdAt: Type.String(),
 	passwordProtected: Type.Boolean(),
 	deleteOnRead: Type.Boolean(),
+	previewDisabled: Type.Boolean(),
 	locked: Type.Boolean(),
 	oneTimePreview: Type.Boolean(),
 	unlockExpired: Type.Boolean(),
@@ -200,6 +208,8 @@ export const ApiKeyDTOSchema = Type.Object({
 	id: Type.String(),
 	name: Type.String(),
 	prefix: Type.String(),
+	scopes: Type.Array(ApiKeyScopeSchema),
+	expiresAt: Type.Union([Type.String(), Type.Null()]),
 	createdAt: Type.String(),
 	lastUsedAt: Type.Union([Type.String(), Type.Null()]),
 });
@@ -343,7 +353,7 @@ export const DEFAULT_INSTANCE_SETTINGS: InstanceSettingsDTO = {
 	headline: 'Upload anything.',
 	headlineAccent: 'Share one link.',
 	description:
-		'Images, files, text and short links, hosted on this instance — no third-party services in the loop. Upload from the browser, ShareX, or XerahS and share the link anywhere.',
+		'Images, files, text and share links, hosted on this instance — no third-party services in the loop. Upload from the browser, ShareX, or XerahS and share the link anywhere.',
 	footerText: 'Self-hosted · No third-party services · No trackers',
 	accentColor: '#c9b8ff',
 	backgroundColor: '#0f0f11',

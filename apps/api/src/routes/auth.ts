@@ -325,6 +325,39 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
 			{ kuvaAuth: true, detail: { tags: ['Auth'], summary: 'Get the current user' } },
 		)
 		.post(
+			'/api/auth/password',
+			async ({ user, session, body }) => {
+				if (!(await verifyPassword(body.currentPassword, user.passwordHash))) {
+					throw new ApiError(403, 'Current password is incorrect.', 'invalid_password');
+				}
+				validatePassword(body.newPassword);
+				if (body.currentPassword === body.newPassword) {
+					throw new ApiError(422, 'Choose a password you have not used here.', 'validation_error');
+				}
+				const passwordHash = await hashPassword(body.newPassword);
+				await db
+					.update(users)
+					.set({ passwordHash, updatedAt: new Date() })
+					.where(eq(users.id, user.id));
+				const revoked = await revokeOtherSessions(user.id, session.id);
+				for (const row of revoked) {
+					await deps.hub.publishToUser(
+						user.id,
+						createEvent('session.revoked', { sessionId: row.id }),
+					);
+				}
+				return { ok: true, revoked: revoked.length };
+			},
+			{
+				kuvaAuth: true,
+				detail: { tags: ['Auth'], summary: 'Change the current password' },
+				body: t.Object({
+					currentPassword: t.String({ minLength: 1, maxLength: 200 }),
+					newPassword: t.String({ minLength: 8, maxLength: 200 }),
+				}),
+			},
+		)
+		.post(
 			'/api/auth/logout',
 			async ({ user, session, set }) => {
 				await revokeSession(session.id);

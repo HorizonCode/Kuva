@@ -1,0 +1,1 @@
+ALTER TABLE "uploads" ADD COLUMN "preview_disabled" boolean DEFAULT false NOT NULL;

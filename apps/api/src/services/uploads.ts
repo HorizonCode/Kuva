@@ -1,5 +1,6 @@
 import {
 	MAX_UPLOAD_PAGE_SIZE,
+	MAX_DOWNLOAD_LIMIT,
 	SHORT_ID_ALPHABET,
 	SHORT_ID_LENGTH,
 	UPLOAD_PAGE_SIZE,
@@ -13,13 +14,15 @@ import {
 	type UploadSource,
 	type UserRole,
 } from '@kuva/shared';
-import { and, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { customAlphabet } from 'nanoid';
 import {
 	config,
 	db,
 	publishQuota,
+	readOriginalFile,
 	removeUploadFiles,
+	removeThumbnail,
 	uploads,
 	users,
 	writeOriginal,
@@ -28,12 +31,14 @@ import {
 	type UploadRow,
 	type UserRow,
 } from '@kuva/lib';
-import { hashDeleteToken, hashPassword } from '../lib/auth';
+import { hashDeleteToken, hashPassword, validatePassword, verifyPassword } from '../lib/auth';
 import { toUploadDTO } from '../lib/dto';
 import { ApiError, forbidden, isUniqueViolation, notFound, unauthorized } from '../lib/errors';
-import { processImage, type DetectedImage } from '../lib/image';
+import { detectImageType, processImage, type DetectedImage } from '../lib/image';
 import {
 	createShareSalt,
+	decryptShareContent,
+	decryptSharePayload,
 	deriveShareKey,
 	encryptShareContent,
 	encryptSharePayload,
@@ -55,7 +60,9 @@ export interface SaveUploadInput {
 	source: UploadSource;
 	password?: string;
 	deleteOnRead?: boolean;
+	previewDisabled?: boolean;
 	expiresAt?: Date;
+	maxDownloads?: number;
 }
 
 export interface SaveFileUploadInput {
@@ -67,7 +74,9 @@ export interface SaveFileUploadInput {
 	source: UploadSource;
 	password?: string;
 	deleteOnRead?: boolean;
+	previewDisabled?: boolean;
 	expiresAt?: Date;
+	maxDownloads?: number;
 }
 
 export interface SaveTextUploadInput {
@@ -76,7 +85,9 @@ export interface SaveTextUploadInput {
 	source: UploadSource;
 	password?: string;
 	deleteOnRead?: boolean;
+	previewDisabled?: boolean;
 	expiresAt?: Date;
+	maxDownloads?: number;
 }
 
 export interface SaveLinkUploadInput {
@@ -85,7 +96,19 @@ export interface SaveLinkUploadInput {
 	source: UploadSource;
 	password?: string;
 	deleteOnRead?: boolean;
+	previewDisabled?: boolean;
 	expiresAt?: Date;
+	maxDownloads?: number;
+}
+
+export interface UpdateShareInput {
+	name?: string;
+	shareDisabled?: boolean;
+	previewDisabled?: boolean;
+	expiresAt?: Date | null;
+	sharePassword?: string | null;
+	currentSharePassword?: string;
+	maxDownloads?: number | null;
 }
 
 export interface DeleteActor {
@@ -109,7 +132,9 @@ interface InsertUploadInput {
 	passwordHash?: string | null;
 	passwordSalt?: string | null;
 	deleteOnRead?: boolean;
+	previewDisabled?: boolean;
 	expiresAt?: Date;
+	maxDownloads?: number;
 }
 
 interface ShareProtection {
@@ -177,7 +202,9 @@ async function insertUploadRow(
 				passwordHash: input.passwordHash ?? null,
 				passwordSalt: input.passwordSalt ?? null,
 				deleteOnRead: input.deleteOnRead ?? false,
+				previewDisabled: input.previewDisabled ?? false,
 				expiresAt: input.expiresAt ?? null,
+				maxDownloads: input.maxDownloads ?? null,
 				deleteTokenHash,
 			})
 			.returning();
@@ -302,7 +329,9 @@ export async function saveUpload(
 			passwordHash: protection?.passwordHash,
 			passwordSalt: protection?.passwordSalt,
 			deleteOnRead: input.deleteOnRead ?? false,
+			previewDisabled: input.previewDisabled,
 			expiresAt: input.expiresAt,
+			maxDownloads: input.maxDownloads,
 		},
 		deps,
 	);
@@ -395,7 +424,9 @@ export async function saveFileUpload(
 			passwordHash: protection?.passwordHash,
 			passwordSalt: protection?.passwordSalt,
 			deleteOnRead: input.deleteOnRead ?? false,
+			previewDisabled: input.previewDisabled,
 			expiresAt: input.expiresAt,
+			maxDownloads: input.maxDownloads,
 		},
 		deps,
 	);
@@ -450,7 +481,9 @@ export async function saveTextUpload(
 			passwordHash: protection?.passwordHash,
 			passwordSalt: protection?.passwordSalt,
 			deleteOnRead: input.deleteOnRead ?? false,
+			previewDisabled: input.previewDisabled,
 			expiresAt: input.expiresAt,
+			maxDownloads: input.maxDownloads,
 		},
 		deps,
 	);
@@ -472,7 +505,7 @@ export async function saveLinkUpload(
 		throw new ApiError(422, 'Enter a valid absolute URL.', 'validation_error');
 	}
 	if (target.protocol !== 'http:' && target.protocol !== 'https:') {
-		throw new ApiError(422, 'Only http and https URLs can be shortened.', 'validation_error');
+		throw new ApiError(422, 'Only http and https links can be shared.', 'validation_error');
 	}
 	if (target.toString().length > 2048) {
 		throw new ApiError(422, 'That URL is too long.', 'validation_error');
@@ -496,7 +529,9 @@ export async function saveLinkUpload(
 			passwordHash: protection?.passwordHash,
 			passwordSalt: protection?.passwordSalt,
 			deleteOnRead: input.deleteOnRead ?? false,
+			previewDisabled: input.previewDisabled,
 			expiresAt: input.expiresAt,
+			maxDownloads: input.maxDownloads,
 		},
 		deps,
 	);
@@ -511,6 +546,7 @@ export interface ListUploadsOptions {
 	kind?: UploadKind;
 	limit?: number;
 	offset?: number;
+	trash?: boolean;
 }
 
 export async function listUploads(
@@ -528,6 +564,7 @@ export async function listUploads(
 			)
 		: undefined;
 	const conditions = [eq(uploads.userId, userId)];
+	conditions.push(options.trash ? isNotNull(uploads.deletedAt) : isNull(uploads.deletedAt));
 	if (searchCondition) conditions.push(searchCondition);
 	if (options.kind) conditions.push(eq(uploads.kind, options.kind));
 	const where = and(...conditions);
@@ -537,7 +574,7 @@ export async function listUploads(
 			.select()
 			.from(uploads)
 			.where(where)
-			.orderBy(desc(uploads.createdAt))
+			.orderBy(options.trash ? desc(uploads.deletedAt) : desc(uploads.createdAt))
 			.limit(limit)
 			.offset(offset),
 		db
@@ -566,10 +603,42 @@ export function isUploadExpired(row: UploadRow, now = Date.now()): boolean {
 	return row.expiresAt !== null && row.expiresAt.getTime() <= now;
 }
 
+export function hasReachedDownloadLimit(row: UploadRow): boolean {
+	return row.maxDownloads !== null && Number(row.downloads) >= row.maxDownloads;
+}
+
 /** Public delivery helper: expired shares behave as if they no longer exist. */
 export async function findPublicUploadByShortId(shortId: string): Promise<UploadRow | null> {
 	const row = await findUploadByShortId(shortId);
-	return row && !isUploadExpired(row) ? row : null;
+	return row &&
+		!row.deletedAt &&
+		!row.shareDisabled &&
+		!isUploadExpired(row) &&
+		!hasReachedDownloadLimit(row)
+		? row
+		: null;
+}
+
+/**
+ * Atomically records a served download and enforces a share's lifetime cap.
+ * Returns false when another request already consumed the last allowed download.
+ */
+export async function claimDownload(row: UploadRow, deps: UploadServiceDeps): Promise<boolean> {
+	const conditions = [eq(uploads.id, row.id), isNull(uploads.deletedAt)];
+	if (row.maxDownloads !== null) {
+		conditions.push(sql`${uploads.downloads} < ${row.maxDownloads}`);
+	}
+	const [updated] = await db
+		.update(uploads)
+		.set({ downloads: sql`${uploads.downloads} + 1` })
+		.where(and(...conditions))
+		.returning();
+	if (!updated) return false;
+	await deps.hub.publishToUser(
+		updated.userId,
+		createEvent('upload.updated', { upload: toUploadDTO(updated, config.baseUrl) }),
+	);
+	return true;
 }
 
 /** Atomically claims a one-time upload; only one concurrent reader can win. */
@@ -578,7 +647,7 @@ export async function consumeUploadOnce(row: UploadRow, deps: UploadServiceDeps)
 	const claimed = await db.transaction(async (tx) => {
 		const [deleted] = await tx
 			.delete(uploads)
-			.where(and(eq(uploads.id, row.id), eq(uploads.deleteOnRead, true)))
+			.where(and(eq(uploads.id, row.id), eq(uploads.deleteOnRead, true), isNull(uploads.deletedAt)))
 			.returning();
 		if (!deleted) return null;
 		await tx
@@ -660,6 +729,118 @@ export async function deleteUploadsForActor(
 	return deleteAuthorizedRows(allowed, deps);
 }
 
+async function moveToTrash(rows: UploadRow[], deps: UploadServiceDeps): Promise<UploadRow[]> {
+	if (rows.length === 0) return [];
+	const deletedAt = new Date();
+	const updated = await db
+		.update(uploads)
+		.set({ deletedAt, updatedAt: deletedAt })
+		.where(
+			inArray(
+				uploads.id,
+				rows.map((row) => row.id),
+			),
+		)
+		.returning();
+	for (const row of updated) {
+		await deps.hub.publishToUser(
+			row.userId,
+			createEvent('upload.trashed', { upload: toUploadDTO(row, config.baseUrl) }),
+		);
+	}
+	deps.stats.publishSoon();
+	return updated;
+}
+
+export async function trashUploadsForActor(
+	ids: string[],
+	actor: DeleteActor,
+	deps: UploadServiceDeps,
+): Promise<UploadRow[]> {
+	const uniqueIds = [...new Set(ids)].slice(0, 100);
+	if (uniqueIds.length === 0) return [];
+	const rows = await db.select().from(uploads).where(inArray(uploads.id, uniqueIds));
+	const allowed = rows.filter(
+		(row) => (actor.role === 'admin' || row.userId === actor.id) && row.deletedAt === null,
+	);
+	if (allowed.length === 0) throw notFound('No matching uploads were found.');
+	return moveToTrash(allowed, deps);
+}
+
+export async function trashUploadForActor(
+	id: string,
+	actor: DeleteActor,
+	deps: UploadServiceDeps,
+): Promise<UploadRow> {
+	const row = await findUploadById(id);
+	if (!row) throw notFound('Upload not found.');
+	if (actor.role !== 'admin' && row.userId !== actor.id) throw forbidden();
+	if (row.deletedAt) return row;
+	const [updated] = await moveToTrash([row], deps);
+	if (!updated) throw notFound('Upload not found.');
+	return updated;
+}
+
+export async function restoreUploadForActor(
+	id: string,
+	actor: DeleteActor,
+	deps: UploadServiceDeps,
+): Promise<UploadRow> {
+	const row = await findUploadById(id);
+	if (!row) throw notFound('Upload not found.');
+	if (actor.role !== 'admin' && row.userId !== actor.id) throw forbidden();
+	if (!row.deletedAt) return row;
+	const [updated] = await db
+		.update(uploads)
+		.set({ deletedAt: null, updatedAt: new Date() })
+		.where(and(eq(uploads.id, id), isNotNull(uploads.deletedAt)))
+		.returning();
+	if (!updated) throw notFound('Upload not found.');
+	await deps.hub.publishToUser(
+		updated.userId,
+		createEvent('upload.restored', { upload: toUploadDTO(updated, config.baseUrl) }),
+	);
+	deps.stats.publishSoon();
+	return updated;
+}
+
+export async function purgeUploadForActor(
+	id: string,
+	actor: DeleteActor,
+	deps: UploadServiceDeps,
+): Promise<UploadRow> {
+	const row = await findUploadById(id);
+	if (!row) throw notFound('Upload not found.');
+	if (actor.role !== 'admin' && row.userId !== actor.id) throw forbidden();
+	if (!row.deletedAt) {
+		throw new ApiError(
+			409,
+			'Move this upload to trash before deleting it permanently.',
+			'not_trashed',
+		);
+	}
+	const [deleted] = await deleteAuthorizedRows([row], deps);
+	if (!deleted) throw notFound('Upload not found.');
+	return deleted;
+}
+
+export async function emptyTrashForActor(
+	actor: DeleteActor,
+	deps: UploadServiceDeps,
+): Promise<UploadRow[]> {
+	const rows = await db
+		.select()
+		.from(uploads)
+		.where(
+			and(
+				isNotNull(uploads.deletedAt),
+				actor.role === 'admin' ? undefined : eq(uploads.userId, actor.id),
+			),
+		);
+	if (rows.length === 0) return [];
+	return deleteAuthorizedRows(rows, deps);
+}
+
 export async function deleteUploadForActor(
 	id: string,
 	actor: DeleteActor,
@@ -689,28 +870,234 @@ export async function deleteUploadWithToken(
 	return deleted;
 }
 
+export async function updateUpload(
+	id: string,
+	input: UpdateShareInput,
+	actor: DeleteActor,
+	deps: UploadServiceDeps,
+): Promise<UploadDTO> {
+	const row = await findUploadById(id);
+	if (!row || row.deletedAt) throw notFound('Upload not found.');
+	if (actor.role !== 'admin' && row.userId !== actor.id) throw forbidden();
+	if (
+		input.name === undefined &&
+		input.shareDisabled === undefined &&
+		input.previewDisabled === undefined &&
+		input.expiresAt === undefined &&
+		input.sharePassword === undefined &&
+		input.maxDownloads === undefined
+	) {
+		throw new ApiError(422, 'No changes were provided.', 'validation_error');
+	}
+
+	const updates: {
+		updatedAt: Date;
+		name?: string;
+		shareDisabled?: boolean;
+		previewDisabled?: boolean;
+		expiresAt?: Date | null;
+		maxDownloads?: number | null;
+		passwordHash?: string | null;
+		passwordSalt?: string | null;
+		protectedPayload?: string | null;
+		textContent?: string | null;
+		targetUrl?: string | null;
+		thumbWidth?: number | null;
+		thumbHeight?: number | null;
+	} = { updatedAt: new Date() };
+	let rewrittenOriginal: { extension: string; bytes: Uint8Array } | null = null;
+	let rewroteThumbnail = false;
+
+	if (input.name !== undefined) {
+		const cleanName = input.name.trim();
+		if (cleanName.length === 0 || cleanName.length > 180) {
+			throw new ApiError(422, 'Name must be between 1 and 180 characters.', 'validation_error');
+		}
+		updates.name = cleanName;
+	}
+	if (input.shareDisabled !== undefined) updates.shareDisabled = input.shareDisabled;
+	if (input.previewDisabled !== undefined) updates.previewDisabled = input.previewDisabled;
+	if (input.expiresAt !== undefined) {
+		if (input.expiresAt && input.expiresAt.getTime() <= Date.now()) {
+			throw new ApiError(422, 'Expiry must be in the future.', 'validation_error');
+		}
+		updates.expiresAt = input.expiresAt;
+	}
+	if (input.maxDownloads !== undefined) {
+		if (input.maxDownloads !== null) {
+			if (
+				!Number.isSafeInteger(input.maxDownloads) ||
+				input.maxDownloads < 1 ||
+				input.maxDownloads > MAX_DOWNLOAD_LIMIT
+			) {
+				throw new ApiError(
+					422,
+					`Max downloads must be between 1 and ${MAX_DOWNLOAD_LIMIT}.`,
+					'validation_error',
+				);
+			}
+			if (input.maxDownloads <= Number(row.downloads)) {
+				throw new ApiError(
+					422,
+					`Max downloads must be greater than the ${Number(row.downloads)} already used.`,
+					'validation_error',
+				);
+			}
+		}
+		updates.maxDownloads = input.maxDownloads;
+	}
+
+	if (input.sharePassword !== undefined) {
+		const nextPassword = input.sharePassword;
+		if (typeof nextPassword === 'string') validatePassword(nextPassword);
+
+		let currentKey: Buffer | null = null;
+		if (row.passwordHash) {
+			if (!input.currentSharePassword) {
+				throw new ApiError(
+					422,
+					'Enter the current share password to change it.',
+					'current_share_password_required',
+				);
+			}
+			if (!row.passwordSalt) {
+				throw new ApiError(500, 'The stored share password is invalid.', 'share_password_invalid');
+			}
+			if (!(await verifyPassword(input.currentSharePassword, row.passwordHash))) {
+				throw new ApiError(401, 'Current share password is incorrect.', 'invalid_share_password');
+			}
+			currentKey = deriveShareKey(input.currentSharePassword, row.passwordSalt);
+		}
+
+		const nextProtection =
+			typeof nextPassword === 'string' ? await prepareProtection(nextPassword) : null;
+		const protectionChanged = row.passwordHash !== null || nextProtection !== null;
+
+		if (protectionChanged) {
+			if (row.kind === 'image' || row.kind === 'file') {
+				const file = await readOriginalFile(row.shortId, row.extension);
+				if (!file) {
+					throw new ApiError(500, 'The stored file is missing.', 'share_storage_missing');
+				}
+				const stored = new Uint8Array(await file.arrayBuffer());
+				let plain: Uint8Array;
+				try {
+					plain = row.passwordHash && currentKey ? decryptShareContent(stored, currentKey) : stored;
+				} catch {
+					throw new ApiError(
+						500,
+						'The stored share could not be decrypted.',
+						'share_decryption_failed',
+					);
+				}
+				const nextBytes = nextProtection ? encryptShareContent(plain, nextProtection.key) : plain;
+
+				let thumbnail: { data: Uint8Array; width: number; height: number } | null = null;
+				if (row.kind === 'image' && !nextProtection && !row.deleteOnRead) {
+					const detected = detectImageType(plain);
+					if (!detected) {
+						throw new ApiError(500, 'The stored image is invalid.', 'share_image_invalid');
+					}
+					const processed = await processImage(plain, detected, config.stripMetadata);
+					thumbnail = {
+						data: processed.thumbnail,
+						width: processed.thumbWidth,
+						height: processed.thumbHeight,
+					};
+				}
+
+				let writtenOriginal = false;
+				let wroteThumbnail = false;
+				try {
+					await writeOriginal(row.shortId, row.extension, nextBytes);
+					writtenOriginal = true;
+					rewrittenOriginal = { extension: row.extension, bytes: stored };
+					if (thumbnail) {
+						await writeThumbnail(row.shortId, thumbnail.data);
+						wroteThumbnail = true;
+						rewroteThumbnail = true;
+					}
+				} catch (error) {
+					if (writtenOriginal) {
+						await writeOriginal(row.shortId, row.extension, stored).catch(() => undefined);
+					}
+					if (wroteThumbnail) await removeThumbnail(row.shortId).catch(() => undefined);
+					throw error;
+				}
+
+				if (thumbnail) {
+					updates.thumbWidth = thumbnail.width;
+					updates.thumbHeight = thumbnail.height;
+				} else if (row.kind === 'image') {
+					updates.thumbWidth = null;
+					updates.thumbHeight = null;
+				}
+			} else {
+				const current = row.kind === 'text' ? row.textContent : row.targetUrl;
+				let plain: string;
+				try {
+					plain =
+						row.passwordHash && currentKey
+							? decryptSharePayload(row.protectedPayload ?? '', currentKey)
+							: (current ?? '');
+				} catch {
+					throw new ApiError(
+						500,
+						'The stored share could not be decrypted.',
+						'share_decryption_failed',
+					);
+				}
+				if (row.kind === 'text') {
+					updates.textContent = nextProtection ? null : plain;
+				} else {
+					updates.targetUrl = nextProtection ? null : plain;
+				}
+				updates.protectedPayload = nextProtection
+					? encryptSharePayload(plain, nextProtection.key)
+					: null;
+			}
+		}
+
+		updates.passwordHash = nextProtection?.passwordHash ?? null;
+		updates.passwordSalt = nextProtection?.passwordSalt ?? null;
+	}
+
+	let updated: UploadRow | undefined;
+	try {
+		[updated] = await db.update(uploads).set(updates).where(eq(uploads.id, id)).returning();
+	} catch (error) {
+		if (rewrittenOriginal) {
+			await writeOriginal(row.shortId, rewrittenOriginal.extension, rewrittenOriginal.bytes).catch(
+				() => undefined,
+			);
+		}
+		if (rewroteThumbnail) await removeThumbnail(row.shortId).catch(() => undefined);
+		throw error;
+	}
+	if (!updated) {
+		if (rewrittenOriginal) {
+			await writeOriginal(row.shortId, rewrittenOriginal.extension, rewrittenOriginal.bytes).catch(
+				() => undefined,
+			);
+		}
+		if (rewroteThumbnail) await removeThumbnail(row.shortId).catch(() => undefined);
+		throw notFound('Upload not found.');
+	}
+	if (row.kind === 'image' && (updated.passwordHash !== null || updated.deleteOnRead)) {
+		await removeThumbnail(row.shortId).catch(() => undefined);
+	}
+	const dto = toUploadDTO(updated, config.baseUrl);
+	await deps.hub.publishToUser(updated.userId, createEvent('upload.updated', { upload: dto }));
+	return dto;
+}
+
 export async function updateUploadName(
 	id: string,
 	name: string,
 	actor: DeleteActor,
 	deps: UploadServiceDeps,
 ): Promise<UploadDTO> {
-	const row = await findUploadById(id);
-	if (!row) throw notFound('Upload not found.');
-	if (actor.role !== 'admin' && row.userId !== actor.id) throw forbidden();
-	const cleanName = name.trim();
-	if (cleanName.length === 0 || cleanName.length > 180) {
-		throw new ApiError(422, 'Name must be between 1 and 180 characters.', 'validation_error');
-	}
-	const [updated] = await db
-		.update(uploads)
-		.set({ name: cleanName, updatedAt: new Date() })
-		.where(eq(uploads.id, id))
-		.returning();
-	if (!updated) throw notFound('Upload not found.');
-	const dto = toUploadDTO(updated, config.baseUrl);
-	await deps.hub.publishToUser(updated.userId, createEvent('upload.updated', { upload: dto }));
-	return dto;
+	return updateUpload(id, { name }, actor, deps);
 }
 
 /** Called after a user row was deleted and uploads cascaded. */

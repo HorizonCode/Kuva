@@ -5,7 +5,7 @@
 		max_size 30MB
 	}
 
-	@api path /api/* /t/* /s/* /og-card.png
+	@api path /api/* /t/* /og-card.png
 	handle @api {
 		reverse_proxy api:3001
 	}

@@ -18,15 +18,16 @@
 
 ![Kuva landing page](docs/assets/landing.png)
 
-Kuva turns an upload into a short link. Send an image, a file, a text paste or a URL from ShareX, XerahS, the browser or the API. Kuva stores it on your machine and gives you a link you can share. Accounts, quotas, API keys, invitations and instance branding live in the admin panel. Any upload can be password-protected, made one-time, or given an expiry.
+Kuva turns an upload into a share link. Send an image, a file, a text paste or a URL from ShareX, XerahS, the browser or the API. Kuva stores it on your machine and gives you a link you can share. Accounts, quotas, API keys, invitations and instance branding live in the admin panel. Any upload can be password-protected, made one-time, or given an expiry.
 
 The stack is a single Docker Compose deployment: Caddy, SvelteKit, Elysia, PostgreSQL, DragonflyDB and a cleanup worker. There is no hosted service, third-party captcha, analytics or external storage in the default setup.
 
 ## What it does
 
-- **ShareX and XerahS:** generate a prefilled `.sxcu` uploader for images, files, text, short links or share pages.
-- **Images, files, text, links:** image validation and metadata stripping, arbitrary downloads, escaped text pastes and short links.
-- **Share controls:** AES-256-GCM password protection, one-time reads and scheduled expiry.
+- **ShareX and XerahS:** generate a prefilled `.sxcu` uploader for images, files, text or URL share links.
+- **Images, files, text, links:** image validation and metadata stripping, downloadable files, escaped text pastes and previewed URL share links.
+- **Share controls:** AES-256-GCM password protection, one-time reads, scheduled expiry, lifetime download caps, preview-free download/redirect links, and post-upload link/password management.
+- **View counts:** public page views are counted for images, files, pastes and links.
 - **Accounts and roles:** invitation-only registration, per-user galleries and quotas, hashed API keys and admin user management.
 - **Live updates:** authenticated WebSockets keep galleries, quotas and admin views in sync.
 - **One origin:** Caddy serves the app, API, public links and WebSockets on one port.
@@ -97,7 +98,7 @@ Set `POSTGRES_PASSWORD` and `SESSION_SECRET` before starting. Generate a session
 ## ShareX and XerahS
 
 1. Sign in and open **Settings → Uploaders**.
-2. Choose ShareX or XerahS, then images, files, text, short links or share pages.
+2. Choose ShareX or XerahS, then images, files, text or URL share links.
 3. Generate and download the `.sxcu` file. It contains a dedicated API key.
 4. Import the file. The next upload puts a Kuva link on your clipboard.
 

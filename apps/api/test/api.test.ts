@@ -7,18 +7,22 @@ import sharp from 'sharp';
 import type {
 	AdminActivityResponse,
 	AdminSystemDTO,
+	ApiKeyCreateResponse,
 	InstanceSettingsDTO,
 	InvitationCreateResponse,
 	InvitationListResponse,
 	PublicShareDTO,
 	RealtimeEvent,
 	SharexResponse,
+	UploadDTO,
+	UploadListResponse,
 	UploadResponse,
 } from '@kuva/shared';
 import { DEFAULT_INSTANCE_SETTINGS, isRealtimeEvent } from '@kuva/shared';
 import { createApp } from '../src/app';
 import { importFontsource, previewFontsource, searchFontsource } from '../src/services/fontsource';
 import {
+	apiKeys,
 	clearInvitations,
 	closeDatabase,
 	closeInvitationStore,
@@ -238,6 +242,18 @@ async function uploadText(
 	});
 }
 
+async function patchUpload(
+	secret: string,
+	id: string,
+	body: Record<string, unknown>,
+): Promise<Response> {
+	return fetch(`${baseUrl}/api/uploads/${id}`, {
+		method: 'PATCH',
+		headers: { 'X-API-Key': secret, 'content-type': 'application/json' },
+		body: JSON.stringify(body),
+	});
+}
+
 const SHARE_PASSWORD = 'correct horse battery';
 
 async function unlockShare(
@@ -414,6 +430,185 @@ describe('uploads', () => {
 	}, 15_000);
 });
 
+describe('account security', () => {
+	test('changes the password, revokes other sessions, and keeps the current one', async () => {
+		const user = await createUser('password-change');
+		const current = await login('password-change', user.password);
+		const other = await login('password-change', user.password);
+		const newPassword = 'kuva-new-password';
+
+		const wrong = await fetch(`${baseUrl}/api/auth/password`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json', cookie: current },
+			body: JSON.stringify({ currentPassword: 'not-the-password', newPassword }),
+		});
+		expect(wrong.status).toBe(403);
+
+		const changed = await fetch(`${baseUrl}/api/auth/password`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json', cookie: current },
+			body: JSON.stringify({ currentPassword: user.password, newPassword }),
+		});
+		expect(changed.status).toBe(200);
+		expect(await changed.json()).toEqual({ ok: true, revoked: 1 });
+
+		const currentMe = await fetch(`${baseUrl}/api/auth/me`, { headers: { cookie: current } });
+		expect(currentMe.status).toBe(200);
+		const revokedMe = await fetch(`${baseUrl}/api/auth/me`, { headers: { cookie: other } });
+		expect(revokedMe.status).toBe(401);
+
+		await expect(login('password-change', user.password)).rejects.toThrow('Login failed: 401');
+		const fresh = await login('password-change', newPassword);
+		expect((await fetch(`${baseUrl}/api/auth/me`, { headers: { cookie: fresh } })).status).toBe(
+			200,
+		);
+	}, 30_000);
+
+	test('enforces API key scopes and expiry', async () => {
+		const user = await createUser('scoped-key');
+		const cookie = await login('scoped-key', user.password);
+		const createKey = async (body: unknown): Promise<ApiKeyCreateResponse> => {
+			const response = await fetch(`${baseUrl}/api/keys`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', cookie },
+				body: JSON.stringify(body),
+			});
+			expect(response.status).toBe(201);
+			return (await response.json()) as ApiKeyCreateResponse;
+		};
+
+		const reader = await createKey({ name: 'Reader', scopes: ['read'] });
+		expect(reader.apiKey.scopes).toEqual(['read']);
+		expect(reader.apiKey.expiresAt).toBeNull();
+		expect(
+			(await fetch(`${baseUrl}/api/uploads`, { headers: { 'X-API-Key': reader.secret } })).status,
+		).toBe(200);
+		expect(
+			(
+				await upload(reader.secret, {
+					buffer: await pngFixture(),
+					name: 'blocked.png',
+					type: 'image/png',
+				})
+			).status,
+		).toBe(403);
+
+		const initial = await upload(user.secret, {
+			buffer: await pngFixture(),
+			name: 'initial.png',
+			type: 'image/png',
+		});
+		expect(initial.status).toBe(201);
+		const initialUpload = (await initial.json()) as UploadResponse;
+		expect(
+			(
+				await fetch(`${baseUrl}/api/uploads/${initialUpload.upload.id}`, {
+					method: 'DELETE',
+					headers: { 'X-API-Key': reader.secret },
+				})
+			).status,
+		).toBe(403);
+
+		const expiring = await createKey({
+			name: 'Short-lived',
+			scopes: ['read'],
+			expiresInDays: 1,
+		});
+		expect(expiring.apiKey.expiresAt).not.toBeNull();
+		await db
+			.update(apiKeys)
+			.set({ expiresAt: new Date(Date.now() - 1_000) })
+			.where(eq(apiKeys.id, expiring.apiKey.id));
+		expect(
+			(
+				await fetch(`${baseUrl}/api/uploads`, {
+					headers: { 'X-API-Key': expiring.secret },
+				})
+			).status,
+		).toBe(401);
+
+		const operator = await createKey({ name: 'Uploader', scopes: ['upload', 'delete'] });
+		const operatorUpload = await upload(operator.secret, {
+			buffer: await pngFixture(),
+			name: 'operator.png',
+			type: 'image/png',
+		});
+		expect(operatorUpload.status).toBe(201);
+		const operatorBody = (await operatorUpload.json()) as UploadResponse;
+		const operatorDelete = await fetch(`${baseUrl}/api/uploads/${operatorBody.upload.id}`, {
+			method: 'DELETE',
+			headers: { 'X-API-Key': operator.secret },
+		});
+		expect(operatorDelete.status).toBe(200);
+	}, 30_000);
+});
+
+describe('trash', () => {
+	test('hides, restores, permanently deletes, and empties trashed uploads', async () => {
+		const user = await createUser('trash-lifecycle');
+		const headers = { 'X-API-Key': user.secret };
+		const makeUpload = async (name: string): Promise<UploadResponse> => {
+			const response = await upload(user.secret, {
+				buffer: await pngFixture(),
+				name,
+				type: 'image/png',
+			});
+			expect(response.status).toBe(201);
+			return (await response.json()) as UploadResponse;
+		};
+
+		const first = await makeUpload('first.png');
+		const second = await makeUpload('second.png');
+		expect((await fetch(first.upload.url)).status).toBe(200);
+
+		const trashFirst = await fetch(`${baseUrl}/api/uploads/${first.upload.id}`, {
+			method: 'DELETE',
+			headers,
+		});
+		expect(trashFirst.status).toBe(200);
+		expect((await fetch(first.upload.url)).status).toBe(404);
+
+		const trashListResponse = await fetch(`${baseUrl}/api/uploads?trash=true`, { headers });
+		expect(trashListResponse.status).toBe(200);
+		const trashList = (await trashListResponse.json()) as UploadListResponse;
+		expect(trashList.total).toBe(1);
+		expect(trashList.uploads[0]?.id).toBe(first.upload.id);
+		expect(trashList.uploads[0]?.deletedAt).not.toBeNull();
+
+		const [trashedUser] = await db.select().from(users).where(eq(users.id, user.id));
+		expect(Number(trashedUser?.storageUsedBytes)).toBeGreaterThan(0);
+
+		const restore = await fetch(`${baseUrl}/api/uploads/${first.upload.id}/restore`, {
+			method: 'POST',
+			headers,
+		});
+		expect(restore.status).toBe(200);
+		const restored = (await restore.json()) as UploadResponse['upload'];
+		expect(restored.deletedAt).toBeNull();
+		expect((await fetch(first.upload.url)).status).toBe(200);
+
+		await fetch(`${baseUrl}/api/uploads/${first.upload.id}`, { method: 'DELETE', headers });
+		const permanent = await fetch(`${baseUrl}/api/uploads/${first.upload.id}/permanent`, {
+			method: 'DELETE',
+			headers,
+		});
+		expect(permanent.status).toBe(200);
+		expect((await fetch(first.upload.url)).status).toBe(404);
+		const [purged] = await db.select().from(uploads).where(eq(uploads.id, first.upload.id));
+		expect(purged).toBeUndefined();
+
+		await fetch(`${baseUrl}/api/uploads/${second.upload.id}`, { method: 'DELETE', headers });
+		const emptied = await fetch(`${baseUrl}/api/uploads/trash`, { method: 'DELETE', headers });
+		expect(emptied.status).toBe(200);
+		expect(await emptied.json()).toEqual({ deleted: 1 });
+		const emptyTrash = await fetch(`${baseUrl}/api/uploads?trash=true`, { headers });
+		expect(((await emptyTrash.json()) as UploadListResponse).total).toBe(0);
+
+		const [finalUser] = await db.select().from(users).where(eq(users.id, user.id));
+		expect(Number(finalUser?.storageUsedBytes)).toBe(0);
+	}, 30_000);
+});
+
 describe('sharex destinations', () => {
 	test('stores arbitrary files and serves them as downloads', async () => {
 		const user = await createUser('filehost');
@@ -543,36 +738,44 @@ describe('sharex destinations', () => {
 		expect(page.headers.get('content-security-policy')).toContain("script-src 'self'");
 	}, 15_000);
 
-	test('shortens a URL and redirects the short link', async () => {
-		const user = await createUser('shortener');
-		const response = await fetch(`${baseUrl}/api/shorten`, {
+	test('creates a URL share link without the shortener', async () => {
+		const user = await createUser('sharing');
+		const target = 'https://example.com/a/b?c=1';
+		const response = await fetch(`${baseUrl}/api/share`, {
 			method: 'POST',
 			headers: {
 				'X-API-Key': user.secret,
 				'X-Kuva-Source': 'sharex',
 				'content-type': 'application/x-www-form-urlencoded',
 			},
-			body: new URLSearchParams({ url: 'https://example.com/a/b?c=1' }),
+			body: new URLSearchParams({ url: target }),
 		});
 
 		expect(response.status).toBe(201);
 		const body = (await response.json()) as UploadResponse;
 		expect(body.upload.kind).toBe('link');
-		expect(body.upload.targetUrl).toBe('https://example.com/a/b?c=1');
-		expect(body.upload.url).toContain(`/s/${body.upload.shortId}`);
+		expect(body.upload.targetUrl).toBe(target);
+		expect(body.upload.url).toContain(`/l/${body.upload.shortId}`);
 		expect(body.url).toBe(body.upload.url);
-		expect(body.upload.pageUrl).toContain(`/l/${body.upload.shortId}`);
+		expect(body.upload.pageUrl).toBe(body.upload.url);
 
-		const redirect = await fetch(body.upload.url, { redirect: 'manual' });
-		expect(redirect.status).toBe(302);
-		expect(redirect.headers.get('location')).toBe('https://example.com/a/b?c=1');
-
-		const page = await fetch(body.upload.pageUrl, { headers: { accept: 'text/html' } });
+		const page = await fetch(body.upload.url, { headers: { accept: 'text/html' } });
 		expect(page.status).toBe(200);
 		const html = await page.text();
 		expect(html).toContain('<meta property="og:title" content="Shared link to example.com">');
 		expect(html).toContain(`<meta property="og:image" content="${baseUrl}/og-card.png?kind=link">`);
-		expect(html).toContain(`<link rel="canonical" href="${body.upload.pageUrl}">`);
+		expect(html).toContain(`<link rel="canonical" href="${body.upload.url}">`);
+		expect(html).toContain(target);
+
+		const legacy = await fetch(`${baseUrl}/s/${body.upload.shortId}`, { redirect: 'manual' });
+		expect(legacy.status).toBe(404);
+
+		const removed = await fetch(`${baseUrl}/api/shorten`, {
+			method: 'POST',
+			headers: { 'X-API-Key': user.secret, 'content-type': 'application/x-www-form-urlencoded' },
+			body: new URLSearchParams({ url: target }),
+		});
+		expect(removed.status).toBe(404);
 	}, 15_000);
 
 	test('generates a working .sxcu config for every destination type', async () => {
@@ -582,12 +785,11 @@ describe('sharex destinations', () => {
 			image: 'ImageUploader',
 			file: 'FileUploader',
 			text: 'TextUploader',
-			shortener: 'URLShortener',
 			url: 'URLSharingService',
 		};
 
 		for (const [type, destination] of Object.entries(expected) as Array<
-			[keyof typeof expected & ('image' | 'file' | 'text' | 'shortener' | 'url'), string]
+			[keyof typeof expected & ('image' | 'file' | 'text' | 'url'), string]
 		>) {
 			const response = await fetch(`${baseUrl}/api/sharex`, {
 				method: 'POST',
@@ -823,6 +1025,331 @@ describe('public share JSON', () => {
 			headers: { cookie: unlocked.cookie ?? '' },
 		});
 		expect(gone.status).toBe(404);
+	}, 20_000);
+});
+
+describe('share management', () => {
+	test('disables, expires, protects and unprotects an image share', async () => {
+		const user = await createUser('sharemanager');
+		const created = await upload(user.secret, {
+			buffer: await pngFixture(),
+			name: 'managed.png',
+			type: 'image/png',
+		});
+		expect(created.status).toBe(201);
+		const body = (await created.json()) as UploadResponse;
+		const id = body.upload.id;
+		const shortId = body.upload.shortId;
+		expect(body.upload.shareDisabled).toBe(false);
+
+		const disabled = await patchUpload(user.secret, id, { shareDisabled: true });
+		expect(disabled.status).toBe(200);
+		const disabledBody = (await disabled.json()) as UploadDTO;
+		expect(disabledBody.shareDisabled).toBe(true);
+		expect((await fetch(body.upload.url, { headers: { accept: 'text/html' } })).status).toBe(404);
+		expect((await fetch(body.upload.rawUrl)).status).toBe(404);
+
+		const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+		const enabled = await patchUpload(user.secret, id, {
+			shareDisabled: false,
+			expiresAt,
+		});
+		expect(enabled.status).toBe(200);
+		const enabledBody = (await enabled.json()) as UploadDTO;
+		expect(enabledBody.shareDisabled).toBe(false);
+		expect(enabledBody.expiresAt).toBe(expiresAt);
+		expect((await fetch(body.upload.url, { headers: { accept: 'text/html' } })).status).toBe(200);
+
+		const protectedResponse = await patchUpload(user.secret, id, {
+			sharePassword: 'new share password',
+		});
+		expect(protectedResponse.status).toBe(200);
+		const protectedBody = (await protectedResponse.json()) as UploadDTO;
+		expect(protectedBody.passwordProtected).toBe(true);
+		expect(protectedBody.thumbnailUrl).toBeNull();
+		const stored = await readOriginalFile(shortId, protectedBody.extension);
+		expect(stored).not.toBeNull();
+		const storedBytes = new Uint8Array(await stored!.arrayBuffer());
+		expect(new TextDecoder().decode(storedBytes.subarray(0, 5))).toBe('KUVA1');
+		expect((await fetch(body.upload.rawUrl)).status).toBe(401);
+
+		const missingCurrent = await patchUpload(user.secret, id, {
+			sharePassword: 'another share password',
+		});
+		expect(missingCurrent.status).toBe(422);
+		const wrongCurrent = await patchUpload(user.secret, id, {
+			sharePassword: 'another share password',
+			currentSharePassword: 'not the current password',
+		});
+		expect(wrongCurrent.status).toBe(401);
+
+		const rotated = await patchUpload(user.secret, id, {
+			sharePassword: 'rotated share password',
+			currentSharePassword: 'new share password',
+		});
+		expect(rotated.status).toBe(200);
+		const oldUnlock = await unlockShare(shortId, 'new share password');
+		expect(oldUnlock.response.status).toBe(401);
+		const freshUnlock = await unlockShare(shortId, 'rotated share password');
+		expect(freshUnlock.response.status).toBe(303);
+		expect(freshUnlock.cookie).not.toBeNull();
+		const raw = await fetch(body.upload.rawUrl, {
+			headers: { cookie: freshUnlock.cookie ?? '' },
+		});
+		expect(raw.status).toBe(200);
+		expect(new Uint8Array(await raw.arrayBuffer())[0]).toBe(0x89);
+
+		const removed = await patchUpload(user.secret, id, {
+			sharePassword: null,
+			currentSharePassword: 'rotated share password',
+		});
+		expect(removed.status).toBe(200);
+		const removedBody = (await removed.json()) as UploadDTO;
+		expect(removedBody.passwordProtected).toBe(false);
+		expect(removedBody.thumbnailUrl).not.toBeNull();
+		const publicRaw = await fetch(body.upload.rawUrl);
+		expect(publicRaw.status).toBe(200);
+		expect(new Uint8Array(await publicRaw.arrayBuffer())[0]).toBe(0x89);
+	}, 30_000);
+
+	test('re-encrypts protected pastes and links when passwords change', async () => {
+		const user = await createUser('sharemessages');
+		const textCreated = await uploadText(user.secret, 'a secret paste', {
+			'X-Kuva-Share-Password': SHARE_PASSWORD,
+		});
+		expect(textCreated.status).toBe(201);
+		const textBody = (await textCreated.json()) as UploadResponse;
+
+		const rotatedText = await patchUpload(user.secret, textBody.upload.id, {
+			sharePassword: 'new paste password',
+			currentSharePassword: SHARE_PASSWORD,
+		});
+		expect(rotatedText.status).toBe(200);
+		const oldTextUnlock = await unlockShare(textBody.upload.shortId, SHARE_PASSWORD);
+		expect(oldTextUnlock.response.status).toBe(401);
+		const freshTextUnlock = await unlockShare(textBody.upload.shortId, 'new paste password');
+		expect(freshTextUnlock.response.status).toBe(303);
+		const textShare = await fetch(`${baseUrl}/api/shares/${textBody.upload.shortId}`, {
+			headers: { cookie: freshTextUnlock.cookie ?? '' },
+		});
+		expect(textShare.status).toBe(200);
+		expect(((await textShare.json()) as PublicShareDTO).text).toBe('a secret paste');
+
+		const removedText = await patchUpload(user.secret, textBody.upload.id, {
+			sharePassword: null,
+			currentSharePassword: 'new paste password',
+		});
+		expect(removedText.status).toBe(200);
+		const [textRow] = await db.select().from(uploads).where(eq(uploads.id, textBody.upload.id));
+		expect(textRow?.textContent).toBe('a secret paste');
+		expect(textRow?.protectedPayload).toBeNull();
+		const textRaw = await fetch(textBody.upload.rawUrl);
+		expect(textRaw.status).toBe(200);
+		expect(await textRaw.text()).toBe('a secret paste');
+
+		const target = 'https://example.com/private/target';
+		const linkCreated = await fetch(`${baseUrl}/api/share`, {
+			method: 'POST',
+			headers: {
+				'X-API-Key': user.secret,
+				'X-Kuva-Source': 'sharex',
+				'content-type': 'application/x-www-form-urlencoded',
+				'X-Kuva-Share-Password': SHARE_PASSWORD,
+			},
+			body: new URLSearchParams({ url: target }),
+		});
+		expect(linkCreated.status).toBe(201);
+		const linkBody = (await linkCreated.json()) as UploadResponse;
+		const removedLink = await patchUpload(user.secret, linkBody.upload.id, {
+			sharePassword: null,
+			currentSharePassword: SHARE_PASSWORD,
+		});
+		expect(removedLink.status).toBe(200);
+		const linkPage = await fetch(linkBody.upload.url, { headers: { accept: 'text/html' } });
+		expect(linkPage.status).toBe(200);
+		expect(await linkPage.text()).toContain(target);
+		const [linkRow] = await db.select().from(uploads).where(eq(uploads.id, linkBody.upload.id));
+		expect(linkRow?.targetUrl).toBe(target);
+		expect(linkRow?.protectedPayload).toBeNull();
+	}, 30_000);
+
+	test('counts views for images, files, pastes and links', async () => {
+		const user = await createUser('viewcounts');
+		const imageCreated = await upload(user.secret, {
+			buffer: await pngFixture(),
+			name: 'viewed.png',
+			type: 'image/png',
+		});
+		const fileCreated = await uploadFile(user.secret, 'viewed.txt', 'viewed file');
+		const textCreated = await uploadText(user.secret, 'viewed paste');
+		const target = 'https://example.com/viewed';
+		const linkCreated = await fetch(`${baseUrl}/api/share`, {
+			method: 'POST',
+			headers: {
+				'X-API-Key': user.secret,
+				'X-Kuva-Source': 'sharex',
+				'content-type': 'application/x-www-form-urlencoded',
+			},
+			body: new URLSearchParams({ url: target }),
+		});
+		const bodies = (await Promise.all(
+			[imageCreated, fileCreated, textCreated, linkCreated].map(
+				async (response) => (await response.json()) as UploadResponse,
+			),
+		)) as UploadResponse[];
+
+		for (const body of bodies) {
+			const share = await fetch(`${baseUrl}/api/shares/${body.upload.shortId}`);
+			expect(share.status).toBe(200);
+			expect(((await share.json()) as PublicShareDTO).views).toBe(1);
+		}
+		await runtime.views.flush();
+
+		const list = await fetch(`${baseUrl}/api/uploads`, {
+			headers: { 'X-API-Key': user.secret },
+		});
+		expect(list.status).toBe(200);
+		const library = (await list.json()) as UploadListResponse;
+		for (const body of bodies) {
+			const row = library.uploads.find((item) => item.id === body.upload.id);
+			expect(row?.views).toBe(1);
+		}
+	}, 20_000);
+
+	test('enforces a lifetime download limit until it is raised or cleared', async () => {
+		const user = await createUser('downloadcap');
+		const invalid = await uploadFile(user.secret, 'invalid-limit.txt', 'invalid', {
+			'X-Kuva-Max-Downloads': '0',
+		});
+		expect(invalid.status).toBe(422);
+
+		const created = await uploadFile(user.secret, 'limited.txt', 'limited content', {
+			'X-Kuva-Max-Downloads': '2',
+		});
+		expect(created.status).toBe(201);
+		const body = (await created.json()) as UploadResponse;
+		expect(body.upload.maxDownloads).toBe(2);
+		expect(body.upload.downloads).toBe(0);
+		const downloadUrl = body.upload.downloadUrl ?? '';
+
+		const first = await fetch(downloadUrl);
+		expect(first.status).toBe(200);
+		expect(await first.text()).toBe('limited content');
+		const second = await fetch(downloadUrl);
+		expect(second.status).toBe(200);
+		expect(await second.text()).toBe('limited content');
+
+		expect((await fetch(downloadUrl)).status).toBe(404);
+		expect((await fetch(body.upload.url, { headers: { accept: 'text/html' } })).status).toBe(404);
+		const list = await fetch(`${baseUrl}/api/uploads`, {
+			headers: { 'X-API-Key': user.secret },
+		});
+		const library = (await list.json()) as UploadListResponse;
+		const row = library.uploads.find((item) => item.id === body.upload.id);
+		expect(row?.downloads).toBe(2);
+		expect(row?.maxDownloads).toBe(2);
+
+		const equal = await patchUpload(user.secret, body.upload.id, { maxDownloads: 2 });
+		expect(equal.status).toBe(422);
+		const raised = await patchUpload(user.secret, body.upload.id, { maxDownloads: 3 });
+		expect(raised.status).toBe(200);
+		const raisedBody = (await raised.json()) as UploadDTO;
+		expect(raisedBody.downloads).toBe(2);
+		expect(raisedBody.maxDownloads).toBe(3);
+		const third = await fetch(downloadUrl);
+		expect(third.status).toBe(200);
+		expect((await fetch(downloadUrl)).status).toBe(404);
+
+		const cleared = await patchUpload(user.secret, body.upload.id, { maxDownloads: null });
+		expect(cleared.status).toBe(200);
+		const clearedBody = (await cleared.json()) as UploadDTO;
+		expect(clearedBody.downloads).toBe(3);
+		expect(clearedBody.maxDownloads).toBeNull();
+		expect((await fetch(downloadUrl)).status).toBe(200);
+	}, 20_000);
+
+	test('redirects preview-disabled shares to downloads and destinations', async () => {
+		const user = await createUser('nopreview');
+
+		const imageResponse = await upload(
+			user.secret,
+			{ buffer: await pngFixture(), name: 'direct.png', type: 'image/png' },
+			{ 'X-Kuva-No-Preview': '1' },
+		);
+		expect(imageResponse.status).toBe(201);
+		const image = (await imageResponse.json()) as UploadResponse;
+		expect(image.upload.previewDisabled).toBe(true);
+		const imagePage = await fetch(image.upload.url, {
+			headers: { accept: 'text/html' },
+			redirect: 'manual',
+		});
+		expect(imagePage.status).toBe(302);
+		const imageLocation = imagePage.headers.get('location') ?? '';
+		expect(imageLocation).toBe(`/i/${image.upload.shortId}/raw?download=1`);
+		const imageDownload = await fetch(new URL(imageLocation, baseUrl));
+		expect(imageDownload.status).toBe(200);
+		expect(imageDownload.headers.get('content-disposition')).toContain('attachment');
+
+		const fileResponse = await uploadFile(user.secret, 'direct.txt', 'direct download', {
+			'X-Kuva-No-Preview': 'true',
+		});
+		expect(fileResponse.status).toBe(201);
+		const file = (await fileResponse.json()) as UploadResponse;
+		expect(file.upload.previewDisabled).toBe(true);
+		const filePage = await fetch(file.upload.url, {
+			headers: { accept: 'text/html' },
+			redirect: 'manual',
+		});
+		expect(filePage.status).toBe(302);
+		expect(filePage.headers.get('location')).toBe(`/f/${file.upload.shortId}/raw`);
+
+		const textResponse = await uploadText(user.secret, 'direct paste', {
+			'X-Kuva-No-Preview': '1',
+		});
+		expect(textResponse.status).toBe(201);
+		const text = (await textResponse.json()) as UploadResponse;
+		expect(text.upload.previewDisabled).toBe(true);
+		const textPage = await fetch(text.upload.url, {
+			headers: { accept: 'text/html' },
+			redirect: 'manual',
+		});
+		expect(textPage.status).toBe(302);
+		const textLocation = textPage.headers.get('location') ?? '';
+		expect(textLocation).toBe(`/p/${text.upload.shortId}/raw?download=1`);
+		const textDownload = await fetch(new URL(textLocation, baseUrl));
+		expect(textDownload.status).toBe(200);
+		expect(textDownload.headers.get('content-disposition')).toContain('attachment');
+		expect(await textDownload.text()).toBe('direct paste');
+
+		const target = 'https://example.com/direct/destination';
+		const linkResponse = await fetch(`${baseUrl}/api/share`, {
+			method: 'POST',
+			headers: {
+				'X-API-Key': user.secret,
+				'X-Kuva-Source': 'api',
+				'X-Kuva-No-Preview': '1',
+				'content-type': 'application/x-www-form-urlencoded',
+			},
+			body: new URLSearchParams({ url: target }),
+		});
+		expect(linkResponse.status).toBe(201);
+		const link = (await linkResponse.json()) as UploadResponse;
+		expect(link.upload.previewDisabled).toBe(true);
+		const linkPage = await fetch(link.upload.url, { redirect: 'manual' });
+		expect(linkPage.status).toBe(302);
+		expect(linkPage.headers.get('location')).toBe(target);
+
+		const restored = await patchUpload(user.secret, image.upload.id, {
+			previewDisabled: false,
+		});
+		expect(restored.status).toBe(200);
+		const restoredBody = (await restored.json()) as UploadDTO;
+		expect(restoredBody.previewDisabled).toBe(false);
+		const restoredPage = await fetch(image.upload.url, {
+			headers: { accept: 'text/html' },
+		});
+		expect(restoredPage.status).toBe(200);
+		expect(await restoredPage.text()).toContain(`<img src="${image.upload.rawUrl}"`);
 	}, 20_000);
 });
 
@@ -1101,11 +1628,6 @@ describe('protected shares', () => {
 		expect(body.upload.rawUrl).toBe(body.upload.pageUrl);
 		expect(body.url).toBe(body.upload.pageUrl);
 
-		const shortUrl = `${baseUrl}/s/${body.upload.shortId}`;
-		const short = await fetch(shortUrl, { redirect: 'manual' });
-		expect(short.status).toBe(302);
-		expect(short.headers.get('location')).toBe(`/l/${body.upload.shortId}`);
-
 		const page = await fetch(body.upload.pageUrl, { headers: { accept: 'text/html' } });
 		expect(page.status).toBe(200);
 		const html = await page.text();
@@ -1123,18 +1645,17 @@ describe('protected shares', () => {
 		expect(unlocked.response.headers.get('location')).toBe(`/l/${body.upload.shortId}`);
 		expect(unlocked.cookie).not.toBeNull();
 
-		const redirect = await fetch(shortUrl, {
-			redirect: 'manual',
-			headers: { cookie: unlocked.cookie ?? '' },
+		const opened = await fetch(body.upload.pageUrl, {
+			headers: { accept: 'text/html', cookie: unlocked.cookie ?? '' },
 		});
-		expect(redirect.status).toBe(302);
-		expect(redirect.headers.get('location')).toBe(target);
+		expect(opened.status).toBe(200);
+		expect(await opened.text()).toContain(target);
 	}, 30_000);
 
-	test('consumes a delete-on-read link on first redirect', async () => {
+	test('consumes a delete-on-read link on first page view', async () => {
 		const user = await createUser('onetimelink');
 		const target = 'https://example.com/only/once';
-		const response = await fetch(`${baseUrl}/api/shorten`, {
+		const response = await fetch(`${baseUrl}/api/share`, {
 			method: 'POST',
 			headers: {
 				'X-API-Key': user.secret,
@@ -1149,16 +1670,7 @@ describe('protected shares', () => {
 		const body = (await response.json()) as UploadResponse;
 		expect(body.upload.deleteOnRead).toBe(true);
 
-		const preview = await fetch(body.upload.url, {
-			redirect: 'manual',
-			headers: {
-				'user-agent': 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)',
-			},
-		});
-		expect(preview.status).toBe(302);
-		expect(preview.headers.get('location')).toBe(`/l/${body.upload.shortId}`);
-
-		const previewPage = await fetch(`${baseUrl}/l/${body.upload.shortId}`, {
+		const previewPage = await fetch(body.upload.url, {
 			headers: {
 				'user-agent': 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)',
 			},
@@ -1171,11 +1683,11 @@ describe('protected shares', () => {
 		);
 		expect(previewHtml).not.toContain(target);
 
-		const first = await fetch(body.upload.url, { redirect: 'manual' });
-		expect(first.status).toBe(302);
-		expect(first.headers.get('location')).toBe(target);
+		const first = await fetch(body.upload.url);
+		expect(first.status).toBe(200);
+		expect(await first.text()).toContain(target);
 
-		const second = await fetch(body.upload.url, { redirect: 'manual' });
+		const second = await fetch(body.upload.url);
 		expect(second.status).toBe(404);
 	}, 20_000);
 });

@@ -9,14 +9,18 @@
 		kind = 'image',
 		sharePassword,
 		deleteOnRead = false,
+		previewDisabled = false,
 		expiresAt,
+		maxDownloads,
 		disabled = false,
 	}: {
 		compact?: boolean;
 		kind?: 'image' | 'file';
 		sharePassword?: string;
 		deleteOnRead?: boolean;
+		previewDisabled?: boolean;
 		expiresAt?: string;
+		maxDownloads?: number;
 		disabled?: boolean;
 	} = $props();
 
@@ -56,7 +60,13 @@
 		const files = target.files ? Array.from(target.files) : [];
 		target.value = '';
 		if (disabled || !files.length) return;
-		void gallery.uploadFiles(files, kind, { password: sharePassword, deleteOnRead, expiresAt });
+		void gallery.uploadFiles(files, kind, {
+			password: sharePassword,
+			deleteOnRead,
+			previewDisabled,
+			expiresAt,
+			maxDownloads,
+		});
 	}
 
 	function onDragOver(event: DragEvent): void {
@@ -77,7 +87,13 @@
 		if (disabled) return;
 		const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : [];
 		if (files.length)
-			void gallery.uploadFiles(files, kind, { password: sharePassword, deleteOnRead, expiresAt });
+			void gallery.uploadFiles(files, kind, {
+				password: sharePassword,
+				deleteOnRead,
+				previewDisabled,
+				expiresAt,
+				maxDownloads,
+			});
 	}
 
 	function onKeydown(event: KeyboardEvent): void {
@@ -97,7 +113,7 @@
 				? 'cursor-not-allowed opacity-60'
 				: dragging
 					? 'border-mauve/55 bg-mauve/[0.055] scale-[1.004] shadow-[0_0_70px_rgba(201,184,255,0.13)]'
-					: 'border-white/[0.075] bg-white/[0.012] hover:border-mauve/30 hover:bg-white/[0.022] cursor-pointer',
+					: 'hover:border-mauve/30 cursor-pointer border-white/[0.075] bg-white/[0.012] hover:bg-white/[0.022]',
 		)}
 		role="button"
 		tabindex={disabled ? -1 : 0}
@@ -165,7 +181,7 @@
 		</p>
 		{#if !disabled}
 			<span
-				class="border-white/[0.09] bg-white/[0.055] text-text group-hover:border-mauve/25 group-hover:bg-white/[0.08] relative mt-5 inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-[10.5px] font-medium transition-colors"
+				class="text-text group-hover:border-mauve/25 relative mt-5 inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.09] bg-white/[0.055] px-3 text-[10.5px] font-medium transition-colors group-hover:bg-white/[0.08]"
 			>
 				<Plus class="size-3" aria-hidden="true" />
 				{gallery.isUploading ? 'Add more' : copy.browse}

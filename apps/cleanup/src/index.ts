@@ -5,6 +5,7 @@ import {
 	NotifyBridge,
 	RealtimeHub,
 	sweepExpiredUploads,
+	sweepTrashedUploads,
 } from '@kuva/lib';
 
 /**
@@ -26,6 +27,7 @@ async function runCycle(): Promise<void> {
 	try {
 		let deleted = 0;
 		let bytesFreed = 0;
+		let trashed = 0;
 		// Drain a bounded number of full batches each cycle so a large backlog
 		// cannot monopolise the worker, while still catching up promptly.
 		for (let batch = 0; batch < 10; batch += 1) {
@@ -37,8 +39,19 @@ async function runCycle(): Promise<void> {
 			bytesFreed += result.bytesFreed;
 			if (result.deleted < config.expiredCleanupBatchSize) break;
 		}
-		if (deleted > 0) {
-			console.log(`[kuva-cleanup] removed ${deleted} expired upload(s), freed ${bytesFreed} bytes`);
+		for (let batch = 0; batch < 10; batch += 1) {
+			const result = await sweepTrashedUploads(
+				{ hub },
+				{ batchSize: config.expiredCleanupBatchSize },
+			);
+			trashed += result.deleted;
+			bytesFreed += result.bytesFreed;
+			if (result.deleted < config.expiredCleanupBatchSize) break;
+		}
+		if (deleted > 0 || trashed > 0) {
+			console.log(
+				`[kuva-cleanup] removed ${deleted} expired and ${trashed} trashed upload(s), freed ${bytesFreed} bytes`,
+			);
 		}
 	} catch (error) {
 		console.error('[kuva-cleanup] sweep failed; will retry', error);

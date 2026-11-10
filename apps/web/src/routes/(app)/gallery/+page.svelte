@@ -1,14 +1,20 @@
 <script lang="ts">
 	import {
+		ArchiveRestore,
 		Check,
 		Copy,
+		Download,
 		ExternalLink,
+		Eye,
+		EyeOff,
 		FileText,
 		Image as ImageIcon,
 		Link2,
 		Loader2,
 		Lock,
 		Search,
+		Settings2,
+		Share2,
 		Timer,
 		Trash2,
 		Upload,
@@ -21,7 +27,10 @@
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import GalleryFilePreview from '$lib/components/GalleryFilePreview.svelte';
+	import ManageShareDialog from '$lib/components/ManageShareDialog.svelte';
 	import PageHeader from '$lib/components/PageHeader.svelte';
+	import ShareCodeDialog from '$lib/components/ShareCodeDialog.svelte';
+	import Sheet from '$lib/components/Sheet.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button as UiButton } from '$lib/components/ui/button';
 	import { Card, CardContent } from '$lib/components/ui/card';
@@ -35,6 +44,24 @@
 
 	let confirmBulk = $state(false);
 	let deleting = $state(false);
+	let trashOpen = $state(false);
+	let permanentTarget = $state<UploadDTO | null>(null);
+	let permanentBusy = $state(false);
+	let emptyTrashOpen = $state(false);
+	let emptyTrashBusy = $state(false);
+	let trashActionId = $state<string | null>(null);
+	let shareTarget = $state<UploadDTO | null>(null);
+	let manageTarget = $state<UploadDTO | null>(null);
+	const shareCodeTarget = $derived(
+		shareTarget
+			? {
+					name: shareTarget.name,
+					kind: shareTarget.kind,
+					pageUrl: shareTarget.pageUrl,
+					rawUrl: shareTarget.rawUrl,
+				}
+			: null,
+	);
 
 	const filters: Array<{ id: GalleryFilter; label: string }> = [
 		{ id: 'all', label: 'All' },
@@ -52,6 +79,7 @@
 				upload.status === 'ready' &&
 				!upload.passwordProtected &&
 				!upload.deleteOnRead &&
+				!upload.shareDisabled &&
 				!isExpired(upload),
 		),
 	);
@@ -65,6 +93,33 @@
 		await gallery.deleteSelected();
 		deleting = false;
 		confirmBulk = false;
+	}
+
+	function openTrash(): void {
+		trashOpen = true;
+		void gallery.loadTrash();
+	}
+
+	async function restoreUpload(id: string): Promise<void> {
+		trashActionId = id;
+		await gallery.restoreFromTrash(id);
+		trashActionId = null;
+	}
+
+	async function deleteForever(): Promise<void> {
+		const target = permanentTarget;
+		if (!target) return;
+		permanentBusy = true;
+		const deleted = await gallery.deletePermanently(target.id);
+		permanentBusy = false;
+		if (deleted) permanentTarget = null;
+	}
+
+	async function emptyTrash(): Promise<void> {
+		emptyTrashBusy = true;
+		const emptied = await gallery.emptyTrash();
+		emptyTrashBusy = false;
+		if (emptied) emptyTrashOpen = false;
 	}
 
 	function toggleAll(): void {
@@ -128,7 +183,7 @@
 	<title>Gallery · {instance.settings.name}</title>
 	<meta
 		name="description"
-		content={`Your private ${instance.settings.name} library: images, files, pastes and short links.`}
+		content={`Your private ${instance.settings.name} library: images, files, pastes and share links.`}
 	/>
 </svelte:head>
 
@@ -136,7 +191,7 @@
 	<PageHeader
 		eyebrow="Your library"
 		title="Gallery"
-		description="Images, files, text pastes and short links — updating live across your devices."
+		description="Images, files, text pastes and share links — updating live across your devices."
 	>
 		{#snippet badge()}
 			{#if anyUploads}
@@ -148,6 +203,15 @@
 			{/if}
 		{/snippet}
 		{#snippet actions()}
+			<Button variant="secondary" class="shrink-0" onclick={openTrash}>
+				<Trash2 class="size-4" aria-hidden="true" />
+				Trash
+				{#if gallery.trashCount > 0}
+					<span class="bg-mauve/15 text-mauve rounded-full px-1.5 py-0.5 text-[9px] tabular-nums">
+						{gallery.trashCount}
+					</span>
+				{/if}
+			</Button>
 			<Button class="shrink-0" onclick={() => (window.location.href = '/upload')}>
 				<Upload class="size-4" aria-hidden="true" />
 				Upload
@@ -236,7 +300,7 @@
 				</Button>
 				<Button variant="danger" size="sm" onclick={() => (confirmBulk = true)}>
 					<Trash2 class="size-3.5" aria-hidden="true" />
-					Delete
+					Move to trash
 				</Button>
 				<UiButton
 					variant="ghost"
@@ -264,7 +328,7 @@
 		{:else if !anyUploads}
 			<EmptyState
 				title="Your gallery is waiting"
-				description="Drop a screenshot, upload a file, paste text, or shorten a link. Everything you host shows up here instantly."
+				description="Drop a screenshot, upload a file, paste text, or share a link. Everything you host shows up here instantly."
 			>
 				<UiButton href="/upload">
 					<Upload class="size-4" aria-hidden="true" />
@@ -430,29 +494,51 @@
 								{/if}
 							</div>
 
-							{#if upload.status === 'ready' && !isExpired(upload)}
+							{#if upload.status === 'ready'}
 								<div
 									class="absolute top-2.5 right-2.5 flex gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100"
 								>
+									{#if !upload.shareDisabled && !isExpired(upload)}
+										<UiButton
+											variant="secondary"
+											size="icon-sm"
+											class="bg-crust/65 hover:bg-surface1 text-subtext0 hover:text-text border border-white/10 backdrop-blur-sm"
+											title="Copy link"
+											aria-label={`Copy link for ${upload.name}`}
+											onclick={() => void gallery.copyLink(upload.url, 'Link copied')}
+										>
+											<Copy class="size-3.5" />
+										</UiButton>
+										<UiButton
+											variant="secondary"
+											size="icon-sm"
+											href={upload.rawUrl}
+											class="bg-crust/65 hover:bg-surface1 text-subtext0 hover:text-text border border-white/10 backdrop-blur-sm"
+											title="Open"
+											aria-label={`Open ${upload.name} in a new tab`}
+										>
+											<ExternalLink class="size-3.5" />
+										</UiButton>
+										<UiButton
+											variant="secondary"
+											size="icon-sm"
+											class="bg-crust/65 hover:bg-surface1 text-subtext0 hover:text-text border border-white/10 backdrop-blur-sm"
+											title="Share / QR code"
+											aria-label={`Share ${upload.name}`}
+											onclick={() => (shareTarget = upload)}
+										>
+											<Share2 class="size-3.5" />
+										</UiButton>
+									{/if}
 									<UiButton
 										variant="secondary"
 										size="icon-sm"
 										class="bg-crust/65 hover:bg-surface1 text-subtext0 hover:text-text border border-white/10 backdrop-blur-sm"
-										title="Copy link"
-										aria-label={`Copy link for ${upload.name}`}
-										onclick={() => void gallery.copyLink(upload.url, 'Link copied')}
+										title="Manage share"
+										aria-label={`Manage share for ${upload.name}`}
+										onclick={() => (manageTarget = upload)}
 									>
-										<Copy class="size-3.5" />
-									</UiButton>
-									<UiButton
-										variant="secondary"
-										size="icon-sm"
-										href={upload.rawUrl}
-										class="bg-crust/65 hover:bg-surface1 text-subtext0 hover:text-text border border-white/10 backdrop-blur-sm"
-										title="Open"
-										aria-label={`Open ${upload.name} in a new tab`}
-									>
-										<ExternalLink class="size-3.5" />
+										<Settings2 class="size-3.5" />
 									</UiButton>
 								</div>
 							{/if}
@@ -498,6 +584,16 @@
 										One-time
 									</Badge>
 								{/if}
+								{#if upload.previewDisabled}
+									<Badge
+										variant="outline"
+										class="border-peach/25 bg-peach/8 text-peach gap-1 px-1.5 py-0 text-[8px] uppercase"
+										title="Previews are disabled; this share opens as a download or redirect"
+									>
+										<EyeOff class="size-2.5" aria-hidden="true" />
+										Direct
+									</Badge>
+								{/if}
 								{#if isExpired(upload)}
 									<Badge
 										variant="outline"
@@ -506,11 +602,37 @@
 										expired
 									</Badge>
 								{/if}
-								<span>{relativeTime(upload.createdAt)}</span>
-								{#if upload.kind === 'image'}
-									<span class="bg-surface2 size-0.5 rounded-full"></span>
-									<span class="tabular-nums">{upload.views}</span>
+								{#if upload.shareDisabled}
+									<Badge
+										variant="outline"
+										class="border-red/25 bg-red/8 text-red gap-1 px-1.5 py-0 text-[8px] uppercase"
+										title="The public link is disabled"
+									>
+										<Link2 class="size-2.5" aria-hidden="true" />
+										Link off
+									</Badge>
 								{/if}
+								{#if upload.maxDownloads !== null}
+									<Badge
+										variant="outline"
+										class={cn(
+											'gap-1 px-1.5 py-0 text-[8px] uppercase',
+											upload.downloads >= upload.maxDownloads
+												? 'border-red/25 bg-red/8 text-red'
+												: 'border-lavender/25 bg-lavender/8 text-lavender',
+										)}
+										title={`${upload.downloads} of ${upload.maxDownloads} downloads used`}
+									>
+										<Download class="size-2.5" aria-hidden="true" />
+										{upload.downloads}/{upload.maxDownloads}
+									</Badge>
+								{/if}
+								<span>{relativeTime(upload.createdAt)}</span>
+								<span class="bg-surface2 size-0.5 rounded-full"></span>
+								<span class="inline-flex items-center gap-0.5 tabular-nums" title="Views">
+									<Eye class="size-2.5" aria-hidden="true" />
+									{upload.views}
+								</span>
 								{#if upload.kind === 'image' && !upload.passwordProtected && !upload.deleteOnRead && !isExpired(upload)}
 									<button
 										type="button"
@@ -532,10 +654,130 @@
 
 <ConfirmDialog
 	open={confirmBulk}
-	title={`Delete ${selectedCount} ${selectedCount === 1 ? 'upload' : 'uploads'}?`}
-	description="The files, pastes and links will stop working immediately. This cannot be undone."
-	confirmLabel={`Delete ${selectedCount}`}
+	title={`Move ${selectedCount} ${selectedCount === 1 ? 'upload' : 'uploads'} to trash?`}
+	description="Their links stop working immediately. You can restore them from Trash for 30 days before they are permanently removed."
+	confirmLabel="Move to trash"
 	loading={deleting}
 	onconfirm={confirmBulkDelete}
 	onclose={() => (confirmBulk = false)}
+/>
+
+<ShareCodeDialog
+	open={shareTarget !== null}
+	target={shareCodeTarget}
+	onclose={() => (shareTarget = null)}
+/>
+
+<ManageShareDialog
+	open={manageTarget !== null}
+	target={manageTarget}
+	onclose={() => (manageTarget = null)}
+/>
+
+<Sheet
+	open={trashOpen}
+	title="Trash"
+	description="Items keep counting toward storage until they are permanently deleted. Trash is emptied automatically after 30 days."
+	onclose={() => (trashOpen = false)}
+>
+	<div class="sheet-body min-h-0 flex-1 overflow-y-auto">
+		{#if gallery.trashLoading && gallery.trashUploads.length === 0}
+			<div class="space-y-2">
+				{#each Array(3) as _, index (index)}
+					<div class="skeleton h-16 rounded-xl"></div>
+				{/each}
+			</div>
+		{:else if gallery.trashUploads.length === 0}
+			<div class="flex min-h-[45vh] flex-col items-center justify-center text-center">
+				<div
+					class="border-surface1/50 bg-surface0/50 text-overlay0 grid size-12 place-items-center rounded-2xl border"
+				>
+					<Trash2 class="size-5" aria-hidden="true" />
+				</div>
+				<p class="text-text mt-4 text-sm font-semibold">Trash is empty</p>
+				<p class="text-overlay0 mt-1 max-w-xs text-[11px] leading-5">
+					Uploads you move to trash appear here for 30 days.
+				</p>
+			</div>
+		{:else}
+			<ul class="space-y-2">
+				{#each gallery.trashUploads as upload (upload.id)}
+					<li class="border-surface1/45 bg-surface0/25 rounded-xl border p-3">
+						<div class="flex items-start gap-3">
+							<span
+								class="bg-crust text-overlay0 grid size-9 shrink-0 place-items-center rounded-lg"
+							>
+								{#if upload.kind === 'image'}
+									<ImageIcon class="size-4" aria-hidden="true" />
+								{:else if upload.kind === 'link'}
+									<Link2 class="size-4" aria-hidden="true" />
+								{:else}
+									<FileText class="size-4" aria-hidden="true" />
+								{/if}
+							</span>
+							<div class="min-w-0 flex-1">
+								<p class="text-text truncate text-[11.5px] font-medium">{upload.name}</p>
+								<p class="text-overlay0 mt-0.5 text-[9.5px]">
+									{kindBadge(upload.kind)} · {formatBytes(upload.sizeBytes)} · deleted
+									{relativeTime(upload.deletedAt ?? upload.updatedAt)}
+								</p>
+							</div>
+						</div>
+						<div class="mt-2 flex justify-end gap-1.5">
+							<Button
+								variant="secondary"
+								size="sm"
+								disabled={trashActionId === upload.id}
+								onclick={() => void restoreUpload(upload.id)}
+							>
+								{#if trashActionId === upload.id}
+									<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
+								{:else}
+									<ArchiveRestore class="size-3.5" aria-hidden="true" />
+								{/if}
+								Restore
+							</Button>
+							<Button variant="danger" size="sm" onclick={() => (permanentTarget = upload)}>
+								<Trash2 class="size-3.5" aria-hidden="true" />
+								Delete forever
+							</Button>
+						</div>
+					</li>
+				{/each}
+			</ul>
+		{/if}
+	</div>
+	<div class="sheet-foot">
+		<Button variant="ghost" onclick={() => (trashOpen = false)}>Close</Button>
+		<Button
+			variant="danger"
+			disabled={gallery.trashUploads.length === 0}
+			onclick={() => (emptyTrashOpen = true)}
+		>
+			<Trash2 class="size-3.5" aria-hidden="true" />
+			Empty trash
+		</Button>
+	</div>
+</Sheet>
+
+<ConfirmDialog
+	open={permanentTarget !== null}
+	title="Delete forever?"
+	description={permanentTarget
+		? `${permanentTarget.name} and its links will be removed permanently. This cannot be undone.`
+		: ''}
+	confirmLabel="Delete forever"
+	loading={permanentBusy}
+	onconfirm={deleteForever}
+	onclose={() => (permanentTarget = null)}
+/>
+
+<ConfirmDialog
+	open={emptyTrashOpen}
+	title="Empty the trash?"
+	description={`${gallery.trashUploads.length} ${gallery.trashUploads.length === 1 ? 'upload' : 'uploads'} will be permanently deleted. This cannot be undone.`}
+	confirmLabel="Empty trash"
+	loading={emptyTrashBusy}
+	onconfirm={emptyTrash}
+	onclose={() => (emptyTrashOpen = false)}
 />

@@ -1,0 +1,4 @@
+ALTER TABLE "instance_settings" ALTER COLUMN "description" SET DEFAULT 'Images, files, text and share links, hosted on this instance — no third-party services in the loop. Upload from the browser, ShareX, or XerahS and share the link anywhere.';--> statement-breakpoint
+UPDATE "instance_settings"
+SET "description" = 'Images, files, text and share links, hosted on this instance — no third-party services in the loop. Upload from the browser, ShareX, or XerahS and share the link anywhere.'
+WHERE "description" = 'Images, files, text and short links, hosted on this instance — no third-party services in the loop. Upload from the browser, ShareX, or XerahS and share the link anywhere.';
