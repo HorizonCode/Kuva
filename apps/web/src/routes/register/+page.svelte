@@ -1,5 +1,11 @@
 <script lang="ts">
-	import type { CaptchaProof, CaptchaStatus } from '@kuva/captcha';
+	import type {
+		CaptchaProof,
+		CaptchaPurpose,
+		CaptchaStatus,
+		CaptchaVisualAnswer,
+		CaptchaVisualChallenge,
+	} from '@kuva/captcha';
 	import CaptchaBox from '@kuva/captcha/CaptchaBox.svelte';
 	import { onMount, tick } from 'svelte';
 	import { goto } from '$app/navigation';
@@ -27,6 +33,8 @@
 	let captchaStatus = $state<CaptchaStatus>('idle');
 	let captchaError = $state<string | null>(null);
 	let captchaProof = $state<CaptchaProof | null>(null);
+	let captchaVisual = $state<CaptchaVisualChallenge | null>(null);
+	let visualResolver: ((answer: CaptchaVisualAnswer | null) => void) | null = null;
 
 	const rules = $derived([
 		{ label: 'Username at least 3 characters', met: username.trim().length >= 3 },
@@ -50,13 +58,37 @@
 		})();
 	});
 
+	function cancelVisualCheck(): void {
+		const resolve = visualResolver;
+		visualResolver = null;
+		captchaVisual = null;
+		resolve?.(null);
+	}
+
 	function resetCaptcha(): void {
+		cancelVisualCheck();
 		captchaProof = null;
 		captchaError = null;
 		captchaStatus = 'idle';
 	}
 
-	async function runCaptcha(): Promise<CaptchaProof | null> {
+	function requestVisualCheck(
+		challenge: CaptchaVisualChallenge,
+	): Promise<CaptchaVisualAnswer | null> {
+		captchaVisual = challenge;
+		return new Promise((resolve) => {
+			visualResolver = resolve;
+		});
+	}
+
+	function answerVisualCheck(answer: CaptchaVisualAnswer): void {
+		const resolve = visualResolver;
+		visualResolver = null;
+		captchaVisual = null;
+		resolve?.(answer);
+	}
+
+	async function runCaptcha(purpose: CaptchaPurpose): Promise<CaptchaProof | null> {
 		error = null;
 		captchaProof = null;
 		captchaError = null;
@@ -65,11 +97,14 @@
 		await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
 		try {
-			const proof = await solveCaptcha();
+			const proof = await solveCaptcha(purpose, { onVisual: requestVisualCheck });
 			captchaProof = proof;
+			captchaVisual = null;
+			visualResolver = null;
 			captchaStatus = 'success';
 			return proof;
 		} catch (cause) {
+			cancelVisualCheck();
 			captchaError =
 				cause instanceof Error ? cause.message : 'The browser check failed. Please try again.';
 			captchaStatus = 'error';
@@ -79,7 +114,7 @@
 
 	async function submitCode(event: SubmitEvent): Promise<void> {
 		event.preventDefault();
-		if (checkingCode) return;
+		if (checkingCode || captchaStatus === 'checking') return;
 		error = null;
 		const code = invitationCode.trim();
 		if (!code) {
@@ -89,7 +124,7 @@
 
 		checkingCode = true;
 		try {
-			const captcha = captchaProof ?? (await runCaptcha());
+			const captcha = captchaProof ?? (await runCaptcha('invitation'));
 			if (!captcha) return;
 			await auth.verifyInvitation(code, captcha);
 			invitationCode = code;
@@ -118,7 +153,7 @@
 
 	async function submit(event: SubmitEvent): Promise<void> {
 		event.preventDefault();
-		if (submitting) return;
+		if (submitting || captchaStatus === 'checking') return;
 		error = null;
 		if (!inviteVerified) {
 			error = 'Verify your invitation code first.';
@@ -130,7 +165,7 @@
 		}
 		submitting = true;
 		try {
-			const captcha = captchaProof ?? (await runCaptcha());
+			const captcha = captchaProof ?? (await runCaptcha('register'));
 			if (!captcha) return;
 			await auth.register(username.trim(), password, invitationCode.trim(), captcha);
 			await goto('/gallery', { replaceState: true });
@@ -216,13 +251,15 @@
 							status={captchaStatus}
 							error={captchaError}
 							disabled={checkingCode}
-							onverify={() => void runCaptcha()}
+							visual={captchaVisual}
+							onverify={() => void runCaptcha('invitation')}
+							onvisualanswer={answerVisualCheck}
 						/>
 						<Button
 							type="submit"
 							class="mt-1 w-full"
 							loading={checkingCode}
-							disabled={checkingCode || !invitationCode.trim()}
+							disabled={checkingCode || captchaStatus === 'checking' || !invitationCode.trim()}
 						>
 							Verify code
 						</Button>
@@ -351,13 +388,15 @@
 							status={captchaStatus}
 							error={captchaError}
 							disabled={submitting}
-							onverify={() => void runCaptcha()}
+							visual={captchaVisual}
+							onverify={() => void runCaptcha('register')}
+							onvisualanswer={answerVisualCheck}
 						/>
 						<Button
 							type="submit"
 							class="mt-1 w-full"
 							loading={submitting}
-							disabled={submitting || !valid}
+							disabled={submitting || captchaStatus === 'checking' || !valid}
 						>
 							Create account
 						</Button>

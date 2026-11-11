@@ -36,5 +36,8 @@
 		"svelte": {
 			"optional": true
 		}
+	},
+	"dependencies": {
+		"hash-wasm": "^4.13.0"
 	}
 }

@@ -1,4 +1,12 @@
-import type { CaptchaProof } from '@kuva/captcha';
+import {
+	CAPTCHA_VISUAL_HEIGHT,
+	CAPTCHA_VISUAL_WIDTH,
+	CAPTCHA_WASM_HASH_LENGTH,
+	CAPTCHA_WASM_PROOF_PATTERN,
+	MAX_CAPTCHA_INPUT_EVENTS,
+	type CaptchaProof,
+	type CaptchaPurpose,
+} from '@kuva/captcha';
 import { CaptchaVerifier } from '@kuva/captcha/server';
 import {
 	InstanceSettingsSchema,
@@ -8,7 +16,13 @@ import {
 } from '@kuva/shared';
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { Elysia, t } from 'elysia';
-import { applyPublicUrl, consumeInvitation, db, getInvitationByCode } from '@kuva/lib';
+import {
+	applyPublicUrl,
+	consumeCaptchaChallenge,
+	consumeInvitation,
+	db,
+	getInvitationByCode,
+} from '@kuva/lib';
 import { instanceSettings, sessions, users } from '@kuva/lib';
 import { config } from '@kuva/lib';
 import type { UserRow } from '@kuva/lib';
@@ -38,13 +52,24 @@ export interface AuthRouteDeps {
 	limiter: RateLimiter;
 }
 
+const CAPTCHA_CHALLENGE_WINDOW_MS = 60_000;
+const CAPTCHA_CHALLENGE_LIMIT = Math.max(60, config.loginRateLimit * 3);
+const captchaPurposeSchema = t.Union([
+	t.Literal('login'),
+	t.Literal('invitation'),
+	t.Literal('register'),
+]);
+
 const captchaSignalFields = t.Object({
 	canvas: t.Boolean(),
 	webgl: t.Boolean(),
+	environment: t.Boolean(),
 	webdriver: t.Boolean(),
 	headless: t.Boolean(),
 	interacted: t.Boolean(),
 	pointerMoves: t.Number({ minimum: 0, maximum: 100_000 }),
+	pointerDowns: t.Number({ minimum: 0, maximum: MAX_CAPTCHA_INPUT_EVENTS }),
+	keyPresses: t.Number({ minimum: 0, maximum: MAX_CAPTCHA_INPUT_EVENTS }),
 	elapsedMs: t.Number({ minimum: 0, maximum: 86_400_000 }),
 	cores: t.Number({ minimum: 0, maximum: 1024 }),
 	memoryGb: t.Union([t.Number({ minimum: 0, maximum: 1024 }), t.Null()]),
@@ -54,13 +79,37 @@ const captchaSignalFields = t.Object({
 const captchaProofFields = {
 	captchaToken: t.String({ minLength: 16, maxLength: 2048 }),
 	captchaNonce: t.String({ minLength: 1, maxLength: 20 }),
+	wasmProof: t.String({
+		minLength: CAPTCHA_WASM_HASH_LENGTH * 2,
+		maxLength: CAPTCHA_WASM_HASH_LENGTH * 2,
+		pattern: CAPTCHA_WASM_PROOF_PATTERN.source,
+	}),
 	signals: captchaSignalFields,
+	visualAnswer: t.Optional(
+		t.Object({
+			x: t.Number({ minimum: 0, maximum: CAPTCHA_VISUAL_WIDTH }),
+			y: t.Number({ minimum: 0, maximum: CAPTCHA_VISUAL_HEIGHT }),
+		}),
+	),
 };
 
 export function createAuthRoutes(deps: AuthRouteDeps) {
-	const captcha = new CaptchaVerifier(config.sessionSecret);
-	const requireCaptcha = (proof: CaptchaProof): void => {
-		if (!captcha.verify(proof)) {
+	const captcha = new CaptchaVerifier(config.sessionSecret, {
+		consumeChallenge: consumeCaptchaChallenge,
+	});
+	const requireCaptcha = async (proof: CaptchaProof, purpose: CaptchaPurpose): Promise<void> => {
+		let valid: boolean;
+		try {
+			valid = await captcha.verify(proof, purpose);
+		} catch (error) {
+			console.error('[kuva] captcha verification store failed', error);
+			throw new ApiError(
+				503,
+				'The browser check is temporarily unavailable. Please try again.',
+				'captcha_unavailable',
+			);
+		}
+		if (!valid) {
 			throw new ApiError(403, 'The browser check failed. Please try again.', 'captcha_failed');
 		}
 	};
@@ -132,16 +181,29 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
 		)
 		.get(
 			'/api/auth/captcha',
-			({ set }) => {
+			({ query, request, set }) => {
+				const ip = getClientIp(request) ?? 'unknown';
+				const limit = deps.limiter.check(
+					`captcha:${ip}`,
+					CAPTCHA_CHALLENGE_LIMIT,
+					CAPTCHA_CHALLENGE_WINDOW_MS,
+				);
+				if (!limit.allowed) {
+					set.headers['retry-after'] = String(limit.retryAfterSeconds);
+					throw new ApiError(429, 'Too many browser checks. Please wait a minute.', 'rate_limited');
+				}
 				set.headers['cache-control'] = 'no-store';
-				return captcha.createChallenge();
+				return captcha.createChallenge(query.purpose ?? 'login');
 			},
-			{ detail: { tags: ['Auth'], summary: 'Request a login captcha' } },
+			{
+				detail: { tags: ['Auth'], summary: 'Request a browser check challenge' },
+				query: t.Object({ purpose: t.Optional(captchaPurposeSchema) }),
+			},
 		)
 		.post(
 			'/api/auth/login',
 			async ({ body, request, set }) => {
-				requireCaptcha(body);
+				await requireCaptcha(body, 'login');
 				const username = normalizeUsername(body.username);
 				const ip = getClientIp(request) ?? 'unknown';
 				const limit = deps.limiter.check(
@@ -184,7 +246,7 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
 		.post(
 			'/api/auth/invitation',
 			async ({ body, request, set }) => {
-				requireCaptcha(body);
+				await requireCaptcha(body, 'invitation');
 				const ip = getClientIp(request) ?? 'unknown';
 				const limit = deps.limiter.check(
 					`invitation:${ip}`,
@@ -221,7 +283,7 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
 		.post(
 			'/api/auth/register',
 			async ({ body, request, set }) => {
-				requireCaptcha(body);
+				await requireCaptcha(body, 'register');
 				const ip = getClientIp(request) ?? 'unknown';
 				const limit = deps.limiter.check(`register:${ip}`, config.loginRateLimit, 5 * 60_000);
 				if (!limit.allowed) {

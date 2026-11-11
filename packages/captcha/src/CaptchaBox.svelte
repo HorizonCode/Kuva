@@ -1,17 +1,21 @@
 <script lang="ts">
-	import type { CaptchaStatus } from './index';
+	import type { CaptchaStatus, CaptchaVisualAnswer, CaptchaVisualChallenge } from './index';
 
 	let {
 		status = 'idle',
 		error = null,
 		disabled = false,
+		visual = null,
 		onverify,
+		onvisualanswer,
 		class: className = '',
 	}: {
 		status?: CaptchaStatus;
 		error?: string | null;
 		disabled?: boolean;
+		visual?: CaptchaVisualChallenge | null;
 		onverify: () => void;
+		onvisualanswer?: (answer: CaptchaVisualAnswer) => void;
 		class?: string;
 	} = $props();
 
@@ -48,7 +52,9 @@
 	);
 	const hint = $derived(
 		status === 'checking'
-			? 'Please wait…'
+			? visual
+				? 'Complete the visual check below.'
+				: 'Please wait…'
 			: status === 'success'
 				? `Success — took ${msToFormat(time)}`
 				: status === 'error'
@@ -56,19 +62,33 @@
 					: 'Click to verify you are human',
 	);
 	const announcement = $derived(
-		status === 'checking'
-			? 'Running canvas, WebGL, input and timing checks.'
-			: status === 'success'
-				? 'Browser checks passed.'
-				: status === 'error'
-					? `Browser check failed. ${error ?? 'Click to try again.'}`
-					: 'Browser check required.',
+		status === 'checking' && visual
+			? `Additional visual check required. ${visual.prompt}`
+			: status === 'checking'
+				? 'Running canvas, WebGL, environment, input and timing checks.'
+				: status === 'success'
+					? 'Browser checks passed.'
+					: status === 'error'
+						? `Browser check failed. ${error ?? 'Click to try again.'}`
+						: 'Browser check required.',
 	);
 	const locked = $derived(disabled || status === 'checking' || status === 'success');
 
 	function handleClick(): void {
 		if (locked) return;
 		onverify();
+	}
+
+	function handleVisualClick(event: MouseEvent): void {
+		if (!visual || !onvisualanswer) return;
+		const target = event.currentTarget;
+		if (!(target instanceof HTMLElement)) return;
+		const rect = target.getBoundingClientRect();
+		if (rect.width <= 0 || rect.height <= 0) return;
+		onvisualanswer({
+			x: ((event.clientX - rect.left) / rect.width) * visual.width,
+			y: ((event.clientY - rect.top) / rect.height) * visual.height,
+		});
 	}
 </script>
 
@@ -122,6 +142,30 @@
 		</span>
 		<span class="captcha-sheen" aria-hidden="true"></span>
 	</button>
+	{#if visual && status === 'checking'}
+		<div class="captcha-visual" role="group" aria-label="Additional visual check">
+			<div class="captcha-visual-copy">
+				<span class="captcha-visual-title">One quick visual check</span>
+				<span class="captcha-visual-prompt">{visual.prompt}</span>
+			</div>
+			<button
+				type="button"
+				class="captcha-visual-target"
+				aria-label={visual.prompt}
+				onclick={handleVisualClick}
+			>
+				<img
+					class="captcha-visual-image"
+					src={visual.image}
+					width={visual.width}
+					height={visual.height}
+					alt=""
+					draggable="false"
+				/>
+			</button>
+			<span class="captcha-visual-note">Shown when the browser signals are inconclusive.</span>
+		</div>
+	{/if}
 	<span class="captcha-sr-only" role="status" aria-live="polite">{announcement}</span>
 </div>
 
@@ -400,6 +444,66 @@
 		animation: captcha-sheen 850ms var(--ease-out-soft) both;
 	}
 
+	.captcha-visual {
+		margin-top: 0.6rem;
+		padding: 0.85rem;
+		border: 1px solid rgba(201, 184, 255, 0.18);
+		border-radius: 14px;
+		background: rgba(9, 9, 11, 0.32);
+		animation: captcha-in 240ms var(--ease-out-soft) both;
+	}
+
+	.captcha-visual-copy {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		margin-bottom: 0.6rem;
+	}
+
+	.captcha-visual-title {
+		color: var(--text);
+		font-size: 11.5px;
+		font-weight: 600;
+		letter-spacing: -0.01em;
+	}
+
+	.captcha-visual-prompt {
+		color: var(--overlay0);
+		font-size: 10.5px;
+	}
+
+	.captcha-visual-target {
+		display: block;
+		width: 100%;
+		padding: 0;
+		overflow: hidden;
+		border: 0;
+		border-radius: 10px;
+		background: #0b0b10;
+		cursor: crosshair;
+	}
+
+	.captcha-visual-target:focus-visible {
+		outline: 2px solid var(--ring);
+		outline-offset: 3px;
+	}
+
+	.captcha-visual-image {
+		display: block;
+		width: 100%;
+		height: auto;
+		user-select: none;
+	}
+
+	.captcha-visual-note {
+		display: block;
+		margin-top: 0.45rem;
+		color: var(--overlay0);
+		font-size: 9.5px;
+		line-height: 1.4;
+		opacity: 0.75;
+	}
+
 	.captcha-sr-only {
 		position: absolute;
 		width: 1px;
@@ -503,6 +607,7 @@
 
 	@media (prefers-reduced-motion: reduce) {
 		.captcha-shell,
+		.captcha-visual,
 		.captcha-shell[data-status='error'] .captcha-box,
 		.captcha-shell[data-status='checking'] .captcha-check::after,
 		.captcha-shell[data-status='success'] .captcha-check,

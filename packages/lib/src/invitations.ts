@@ -1,14 +1,13 @@
-import { closeRedisClient, createRedisClient } from '@kuva/redis';
+import { closeRedisClient } from '@kuva/redis';
 import { INVITATION_STATUSES, randomToken, uuidv7, type InvitationDTO } from '@kuva/shared';
 import { config } from './env';
+import { redis } from './redis';
 
 const PREFIX = 'kuva:invite:';
 const INDEX_KEY = `${PREFIX}index`;
 const CODE_PREFIX = `${PREFIX}code:`;
 const ID_PREFIX = `${PREFIX}id:`;
 const HOUR_MS = 3_600_000;
-
-const redis = createRedisClient(config.redisUrl);
 
 function codeKey(hash: string): string {
 	return `${CODE_PREFIX}${hash}`;

@@ -1,4 +1,15 @@
-import type { CaptchaChallenge, CaptchaSignals } from './index';
+import { argon2id } from 'hash-wasm';
+import {
+	CAPTCHA_WASM_HASH_LENGTH,
+	CAPTCHA_WASM_ITERATIONS,
+	CAPTCHA_WASM_MEMORY_KIB,
+	CAPTCHA_WASM_PROOF_PATTERN,
+	MAX_CAPTCHA_INPUT_EVENTS,
+	captchaWasmPassword,
+	captchaWasmSalt,
+	type CaptchaChallenge,
+	type CaptchaSignals,
+} from './index';
 
 const MAX_NONCE = 20_000_000;
 const MAX_POINTER_MOVES = 100_000;
@@ -73,20 +84,45 @@ function isHeadlessBrowser(): boolean {
 	return /HeadlessChrome|PhantomJS|SlimerJS/i.test(navigator.userAgent);
 }
 
+function browserEnvironmentLooksReal(): boolean {
+	try {
+		const languages = navigator.languages;
+		const languageCount = Array.isArray(languages) ? languages.length : navigator.language ? 1 : 0;
+		const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+		return (
+			typeof navigator.userAgent === 'string' &&
+			navigator.userAgent.trim().length > 0 &&
+			languageCount > 0 &&
+			typeof timeZone === 'string' &&
+			timeZone.length > 0 &&
+			typeof screen !== 'undefined' &&
+			screen.width > 0 &&
+			screen.height > 0 &&
+			screen.colorDepth > 0
+		);
+	} catch {
+		return false;
+	}
+}
+
 /** Options supplied by the page's interaction tracker. */
 export interface CaptchaSignalOptions {
 	/** `performance.now()` value captured before the challenge request. */
 	startedAt: number;
 	/** Pointer movements observed while the page was open. */
 	pointerMoves?: number;
+	/** Pointer-down events observed while the page was open. */
+	pointerDowns?: number;
+	/** Keyboard events observed while the page was open. */
+	keyPresses?: number;
 	/** Whether a real pointer or keyboard event was seen. */
 	interacted?: boolean;
 }
 
 /**
- * Run local canvas/WebGL/automation checks and collect lightweight browser
- * signals. The proof still uses the Web Crypto challenge; these signals are
- * additional friction, not a trusted hardware attestation.
+ * Run local canvas/WebGL/environment/automation checks and collect lightweight
+ * browser signals. The proof still uses the Web Crypto challenge; these
+ * signals are additional friction, not a trusted hardware attestation.
  */
 export function collectCaptchaSignals(options: CaptchaSignalOptions): CaptchaSignals {
 	if (typeof document === 'undefined' || typeof navigator === 'undefined') {
@@ -97,10 +133,13 @@ export function collectCaptchaSignals(options: CaptchaSignalOptions): CaptchaSig
 	return {
 		canvas: canvasRenders(),
 		webgl: webglRenders(),
+		environment: browserEnvironmentLooksReal(),
 		webdriver: navigator.webdriver === true,
 		headless: isHeadlessBrowser(),
 		interacted: options.interacted ?? false,
 		pointerMoves: clampInteger(options.pointerMoves ?? 0, MAX_POINTER_MOVES),
+		pointerDowns: clampInteger(options.pointerDowns ?? 0, MAX_CAPTCHA_INPUT_EVENTS),
+		keyPresses: clampInteger(options.keyPresses ?? 0, MAX_CAPTCHA_INPUT_EVENTS),
 		elapsedMs: clampInteger(performance.now() - options.startedAt, MAX_ELAPSED_MS),
 		cores: clampInteger(navigator.hardwareConcurrency ?? 0, MAX_CORES),
 		memoryGb:
@@ -109,6 +148,29 @@ export function collectCaptchaSignals(options: CaptchaSignalOptions): CaptchaSig
 				: null,
 		touch: (navigator.maxTouchPoints ?? 0) > 0,
 	};
+}
+
+/** Compute the challenge-bound Argon2id proof with hash-wasm's WASM module. */
+export async function solveCaptchaWasm(
+	challenge: Pick<CaptchaChallenge, 'challenge'>,
+): Promise<string> {
+	if (typeof WebAssembly === 'undefined') {
+		throw new Error('This browser cannot complete the browser check.');
+	}
+
+	const proof = await argon2id({
+		password: captchaWasmPassword(challenge.challenge),
+		salt: captchaWasmSalt(challenge.challenge),
+		parallelism: 1,
+		iterations: CAPTCHA_WASM_ITERATIONS,
+		memorySize: CAPTCHA_WASM_MEMORY_KIB,
+		hashLength: CAPTCHA_WASM_HASH_LENGTH,
+		outputType: 'hex',
+	});
+	if (typeof proof !== 'string' || !CAPTCHA_WASM_PROOF_PATTERN.test(proof)) {
+		throw new Error('The browser check could not complete.');
+	}
+	return proof;
 }
 
 /**

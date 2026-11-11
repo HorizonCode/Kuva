@@ -1,39 +1,83 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { argon2id } from 'hash-wasm';
 import {
-	CAPTCHA_MIN_HUMAN_MS,
+	CAPTCHA_MIN_CHALLENGE_AGE_MS,
+	CAPTCHA_VISUAL_HEIGHT,
+	CAPTCHA_VISUAL_THRESHOLD,
+	CAPTCHA_VISUAL_WIDTH,
+	CAPTCHA_WASM_HASH_LENGTH,
+	CAPTCHA_WASM_ITERATIONS,
+	CAPTCHA_WASM_MEMORY_KIB,
+	CAPTCHA_WASM_PROOF_PATTERN,
+	MAX_CAPTCHA_INPUT_EVENTS,
+	captchaWasmPassword,
+	captchaWasmSalt,
 	DEFAULT_CAPTCHA_DIFFICULTY,
 	DEFAULT_CAPTCHA_TTL_MS,
 	MAX_CAPTCHA_TOKEN_LENGTH,
+	isCaptchaPurpose,
+	scoreCaptchaSignals,
 	type CaptchaChallenge,
 	type CaptchaProof,
+	type CaptchaPurpose,
 	type CaptchaSignals,
+	type CaptchaVisualAnswer,
+	type CaptchaVisualChallenge,
 	type CaptchaVerifierOptions,
 } from './index';
 
 const CHALLENGE_PATTERN = /^[a-f0-9]{32}$/;
 const NONCE_PATTERN = /^\d{1,20}$/;
-const SIGNATURE_VERSION = 'kuva-captcha:v1:';
+const SIGNATURE_VERSION = 'kuva-captcha:v2:';
 const MAX_TRACKED_DEFAULT = 10_000;
 const MAX_POINTER_MOVES = 100_000;
 const MAX_ELAPSED_MS = 24 * 60 * 60_000;
 const MAX_CORES = 1024;
 const MAX_MEMORY_GB = 1024;
+const VISUAL_TARGET_RADIUS = 16;
+const VISUAL_HIT_RADIUS = 28;
+const VISUAL_MARGIN = 28;
+const VISUAL_COLORS = ['#f5c2e7', '#89b4fa', '#a6e3a1', '#fab387', '#94e2d5', '#cba6f7'];
+
+interface CaptchaVisualTarget {
+	x: number;
+	y: number;
+	radius: number;
+}
 
 interface CaptchaPayload {
 	challenge: string;
 	difficulty: number;
 	expiresAt: number;
+	purpose: CaptchaPurpose;
+	visual: CaptchaVisualTarget;
 }
 
 function isPayload(value: unknown): value is CaptchaPayload {
 	if (typeof value !== 'object' || value === null) return false;
 	const payload = value as Partial<CaptchaPayload>;
+	const visual = payload.visual;
 	return (
 		typeof payload.challenge === 'string' &&
 		typeof payload.difficulty === 'number' &&
 		Number.isInteger(payload.difficulty) &&
 		typeof payload.expiresAt === 'number' &&
-		Number.isFinite(payload.expiresAt)
+		Number.isFinite(payload.expiresAt) &&
+		isCaptchaPurpose(payload.purpose) &&
+		typeof visual === 'object' &&
+		visual !== null &&
+		typeof visual.x === 'number' &&
+		Number.isFinite(visual.x) &&
+		visual.x >= 0 &&
+		visual.x <= CAPTCHA_VISUAL_WIDTH &&
+		typeof visual.y === 'number' &&
+		Number.isFinite(visual.y) &&
+		visual.y >= 0 &&
+		visual.y <= CAPTCHA_VISUAL_HEIGHT &&
+		typeof visual.radius === 'number' &&
+		Number.isFinite(visual.radius) &&
+		visual.radius > 0 &&
+		visual.radius <= 64
 	);
 }
 
@@ -43,6 +87,7 @@ function isSignals(value: unknown): value is CaptchaSignals {
 	return (
 		typeof signals.canvas === 'boolean' &&
 		typeof signals.webgl === 'boolean' &&
+		typeof signals.environment === 'boolean' &&
 		typeof signals.webdriver === 'boolean' &&
 		typeof signals.headless === 'boolean' &&
 		typeof signals.interacted === 'boolean' &&
@@ -50,6 +95,14 @@ function isSignals(value: unknown): value is CaptchaSignals {
 		Number.isInteger(signals.pointerMoves) &&
 		signals.pointerMoves >= 0 &&
 		signals.pointerMoves <= MAX_POINTER_MOVES &&
+		typeof signals.pointerDowns === 'number' &&
+		Number.isInteger(signals.pointerDowns) &&
+		signals.pointerDowns >= 0 &&
+		signals.pointerDowns <= MAX_CAPTCHA_INPUT_EVENTS &&
+		typeof signals.keyPresses === 'number' &&
+		Number.isInteger(signals.keyPresses) &&
+		signals.keyPresses >= 0 &&
+		signals.keyPresses <= MAX_CAPTCHA_INPUT_EVENTS &&
 		typeof signals.elapsedMs === 'number' &&
 		Number.isInteger(signals.elapsedMs) &&
 		signals.elapsedMs >= 0 &&
@@ -67,6 +120,98 @@ function isSignals(value: unknown): value is CaptchaSignals {
 	);
 }
 
+function isVisualAnswer(value: unknown): value is CaptchaVisualAnswer {
+	if (typeof value !== 'object' || value === null) return false;
+	const answer = value as Partial<CaptchaVisualAnswer>;
+	return (
+		typeof answer.x === 'number' &&
+		Number.isFinite(answer.x) &&
+		answer.x >= 0 &&
+		answer.x <= CAPTCHA_VISUAL_WIDTH &&
+		typeof answer.y === 'number' &&
+		Number.isFinite(answer.y) &&
+		answer.y >= 0 &&
+		answer.y <= CAPTCHA_VISUAL_HEIGHT
+	);
+}
+
+function visualAnswerMatches(target: CaptchaVisualTarget, answer: CaptchaVisualAnswer): boolean {
+	return Math.hypot(answer.x - target.x, answer.y - target.y) <= VISUAL_HIT_RADIUS;
+}
+
+function starPoints(centerX: number, centerY: number, outerRadius: number): string {
+	const points: string[] = [];
+	const innerRadius = outerRadius * 0.44;
+	for (let index = 0; index < 10; index += 1) {
+		const angle = -Math.PI / 2 + (index * Math.PI) / 5;
+		const radius = index % 2 === 0 ? outerRadius : innerRadius;
+		points.push(
+			`${(centerX + Math.cos(angle) * radius).toFixed(2)},${(
+				centerY +
+				Math.sin(angle) * radius
+			).toFixed(2)}`,
+		);
+	}
+	return points.join(' ');
+}
+
+function createVisualTarget(): CaptchaVisualTarget {
+	return {
+		x: randomInt(VISUAL_MARGIN, CAPTCHA_VISUAL_WIDTH - VISUAL_MARGIN),
+		y: randomInt(VISUAL_MARGIN, CAPTCHA_VISUAL_HEIGHT - VISUAL_MARGIN),
+		radius: VISUAL_TARGET_RADIUS,
+	};
+}
+
+function createDistractor(
+	target: CaptchaVisualTarget,
+	existing: { x: number; y: number; radius: number }[],
+): { x: number; y: number; radius: number } {
+	let candidate = { x: VISUAL_MARGIN, y: VISUAL_MARGIN, radius: 11 };
+	for (let attempt = 0; attempt < 50; attempt += 1) {
+		const radius = randomInt(9, 15);
+		const x = randomInt(VISUAL_MARGIN, CAPTCHA_VISUAL_WIDTH - VISUAL_MARGIN);
+		const y = randomInt(VISUAL_MARGIN, CAPTCHA_VISUAL_HEIGHT - VISUAL_MARGIN);
+		candidate = { x, y, radius };
+		if (Math.hypot(x - target.x, y - target.y) < target.radius + radius + 12) continue;
+		if (
+			existing.some((other) => Math.hypot(x - other.x, y - other.y) < radius + other.radius + 8)
+		) {
+			continue;
+		}
+		return candidate;
+	}
+	return candidate;
+}
+
+function renderVisualChallenge(target: CaptchaVisualTarget): CaptchaVisualChallenge {
+	const distractors: { x: number; y: number; radius: number }[] = [];
+	for (let index = 0; index < 6; index += 1) {
+		distractors.push(createDistractor(target, distractors));
+	}
+
+	const circles = distractors
+		.map(
+			(shape, index) =>
+				`<circle cx="${shape.x}" cy="${shape.y}" r="${shape.radius}" fill="${
+					VISUAL_COLORS[index % VISUAL_COLORS.length]
+				}" opacity="0.92"/>`,
+		)
+		.join('');
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${CAPTCHA_VISUAL_WIDTH}" height="${CAPTCHA_VISUAL_HEIGHT}" viewBox="0 0 ${CAPTCHA_VISUAL_WIDTH} ${CAPTCHA_VISUAL_HEIGHT}">
+<rect width="100%" height="100%" rx="18" fill="#0b0b10"/>
+${circles}
+<polygon points="${starPoints(target.x, target.y, target.radius)}" fill="#f9e2af" stroke="#0b0b10" stroke-width="2" stroke-linejoin="round"/>
+</svg>`;
+
+	return {
+		image: `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`,
+		prompt: 'Click the star.',
+		width: CAPTCHA_VISUAL_WIDTH,
+		height: CAPTCHA_VISUAL_HEIGHT,
+	};
+}
+
 function hasLeadingZeroNibbles(digest: Buffer, difficulty: number): boolean {
 	for (let index = 0; index < difficulty; index += 1) {
 		const byte = digest[index >> 1] ?? 0;
@@ -78,8 +223,8 @@ function hasLeadingZeroNibbles(digest: Buffer, difficulty: number): boolean {
 
 /**
  * Issues and verifies self-hosted proof-of-work challenges. A verifier keeps a
- * per-instance cache of consumed challenges, so use one verifier per API
- * process and give every process the same signing secret.
+ * per-instance cache of consumed challenges. Pass `consumeChallenge` to use an
+ * atomic shared store; every process must use the same signing secret.
  */
 export class CaptchaVerifier {
 	private readonly secret: string;
@@ -87,6 +232,7 @@ export class CaptchaVerifier {
 	private readonly ttlMs: number;
 	private readonly maxTracked: number;
 	private readonly now: () => number;
+	private readonly consumeChallenge: CaptchaVerifierOptions['consumeChallenge'];
 	private readonly consumed = new Map<string, number>();
 
 	constructor(secret: string, options: CaptchaVerifierOptions = {}) {
@@ -112,30 +258,45 @@ export class CaptchaVerifier {
 		this.ttlMs = ttlMs;
 		this.maxTracked = maxTracked;
 		this.now = options.now ?? Date.now;
+		this.consumeChallenge = options.consumeChallenge;
 	}
 
-	createChallenge(): CaptchaChallenge {
+	createChallenge(purpose: CaptchaPurpose): CaptchaChallenge {
+		if (!isCaptchaPurpose(purpose)) throw new Error('A valid captcha purpose is required.');
+
 		const challenge = randomBytes(16).toString('hex');
 		const expiresAt = this.now() + this.ttlMs;
+		const visualTarget = createVisualTarget();
 		const encoded = Buffer.from(
-			JSON.stringify({ challenge, difficulty: this.difficulty, expiresAt }),
+			JSON.stringify({
+				challenge,
+				difficulty: this.difficulty,
+				expiresAt,
+				purpose,
+				visual: visualTarget,
+			}),
 		).toString('base64url');
 		return {
 			challenge,
 			difficulty: this.difficulty,
+			purpose,
 			token: `${encoded}.${this.sign(encoded)}`,
+			visual: renderVisualChallenge(visualTarget),
 		};
 	}
 
-	verify(proof: CaptchaProof): boolean {
-		const { captchaToken, captchaNonce, signals } = proof;
+	async verify(proof: CaptchaProof, purpose: CaptchaPurpose): Promise<boolean> {
+		if (!isCaptchaPurpose(purpose)) return false;
+
+		const { captchaToken, captchaNonce, wasmProof, signals, visualAnswer } = proof;
 		if (
 			typeof captchaToken !== 'string' ||
 			typeof captchaNonce !== 'string' ||
+			typeof wasmProof !== 'string' ||
 			captchaToken.length > MAX_CAPTCHA_TOKEN_LENGTH ||
 			!NONCE_PATTERN.test(captchaNonce) ||
-			!isSignals(signals) ||
-			!this.hasHumanSignals(signals)
+			!CAPTCHA_WASM_PROOF_PATTERN.test(wasmProof) ||
+			!isSignals(signals)
 		) {
 			return false;
 		}
@@ -159,22 +320,50 @@ export class CaptchaVerifier {
 		if (payload.expiresAt <= now) return false;
 		if (payload.expiresAt > now + this.ttlMs + 60_000) return false;
 		if (payload.difficulty !== this.difficulty) return false;
+		if (payload.purpose !== purpose) return false;
 		if (!CHALLENGE_PATTERN.test(payload.challenge)) return false;
+
+		const issuedAt = payload.expiresAt - this.ttlMs;
+		if (issuedAt > now || now - issuedAt < CAPTCHA_MIN_CHALLENGE_AGE_MS) return false;
+
+		if (scoreCaptchaSignals(signals) < CAPTCHA_VISUAL_THRESHOLD) {
+			if (!isVisualAnswer(visualAnswer) || !visualAnswerMatches(payload.visual, visualAnswer)) {
+				return false;
+			}
+		}
+
 		if (this.consumed.has(payload.challenge)) return false;
 
 		const digest = createHash('sha256').update(`${payload.challenge}:${captchaNonce}`).digest();
 		if (!hasLeadingZeroNibbles(digest, payload.difficulty)) return false;
+		if (!(await this.hasValidWasmProof(payload.challenge, wasmProof))) return false;
 
 		this.prune(now);
+		if (this.consumeChallenge) {
+			const accepted = await this.consumeChallenge(payload.challenge, payload.expiresAt);
+			if (!accepted) return false;
+		}
 		this.consumed.set(payload.challenge, payload.expiresAt);
 		return true;
 	}
 
-	private hasHumanSignals(signals: CaptchaSignals): boolean {
-		if (signals.webdriver || signals.headless) return false;
-		if (!signals.interacted) return false;
-		if (signals.elapsedMs < CAPTCHA_MIN_HUMAN_MS) return false;
-		return signals.canvas || signals.webgl;
+	private async hasValidWasmProof(challenge: string, proof: string): Promise<boolean> {
+		const expected = await argon2id({
+			password: captchaWasmPassword(challenge),
+			salt: captchaWasmSalt(challenge),
+			parallelism: 1,
+			iterations: CAPTCHA_WASM_ITERATIONS,
+			memorySize: CAPTCHA_WASM_MEMORY_KIB,
+			hashLength: CAPTCHA_WASM_HASH_LENGTH,
+			outputType: 'hex',
+		});
+		if (typeof expected !== 'string') return false;
+
+		const actualBytes = Buffer.from(proof, 'hex');
+		const expectedBytes = Buffer.from(expected, 'hex');
+		return (
+			actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes)
+		);
 	}
 
 	private sign(encoded: string): string {

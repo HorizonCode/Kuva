@@ -1,7 +1,14 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { rm } from 'node:fs/promises';
-import type { CaptchaProof, CaptchaSignals } from '@kuva/captcha';
-import { solveCaptchaChallenge } from '@kuva/captcha/browser';
+import type {
+	CaptchaChallenge,
+	CaptchaProof,
+	CaptchaPurpose,
+	CaptchaSignals,
+	CaptchaVisualAnswer,
+} from '@kuva/captcha';
+import { CAPTCHA_MIN_CHALLENGE_AGE_MS } from '@kuva/captcha';
+import { solveCaptchaChallenge, solveCaptchaWasm } from '@kuva/captcha/browser';
 import { eq, sql } from 'drizzle-orm';
 import sharp from 'sharp';
 import type {
@@ -61,28 +68,49 @@ function restoreTestBaseUrl(): void {
 const humanSignals: CaptchaSignals = {
 	canvas: true,
 	webgl: true,
+	environment: true,
 	webdriver: false,
 	headless: false,
 	interacted: true,
 	pointerMoves: 12,
+	pointerDowns: 1,
+	keyPresses: 0,
 	elapsedMs: 1500,
 	cores: 8,
 	memoryGb: 8,
 	touch: false,
 };
 
-async function captchaProof(): Promise<CaptchaProof> {
-	const response = await fetch(`${baseUrl}/api/auth/captcha`);
+function captchaVisualAnswer(challenge: CaptchaChallenge): CaptchaVisualAnswer {
+	const [encoded] = challenge.token.split('.');
+	if (!encoded) throw new Error('Malformed captcha token');
+	const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
+		visual?: CaptchaVisualAnswer;
+	};
+	if (!payload.visual) throw new Error('Captcha challenge has no visual target');
+	return payload.visual;
+}
+
+async function captchaProof(
+	purpose: CaptchaPurpose = 'login',
+	options: { signals?: CaptchaSignals; withVisual?: boolean } = {},
+): Promise<CaptchaProof> {
+	const response = await fetch(`${baseUrl}/api/auth/captcha?purpose=${purpose}`);
 	if (!response.ok) {
 		throw new Error(`Captcha challenge failed: ${response.status} ${await response.text()}`);
 	}
-	const challenge = (await response.json()) as {
-		challenge: string;
-		difficulty: number;
-		token: string;
-	};
+	const challenge = (await response.json()) as CaptchaChallenge;
+	await Bun.sleep(CAPTCHA_MIN_CHALLENGE_AGE_MS);
 	const captchaNonce = await solveCaptchaChallenge(challenge);
-	return { captchaToken: challenge.token, captchaNonce, signals: humanSignals };
+	const wasmProof = await solveCaptchaWasm(challenge);
+	const visualAnswer = options.withVisual ? captchaVisualAnswer(challenge) : undefined;
+	return {
+		captchaToken: challenge.token,
+		captchaNonce,
+		wasmProof,
+		signals: options.signals ?? humanSignals,
+		...(visualAnswer ? { visualAnswer } : {}),
+	};
 }
 
 async function createUser(
@@ -1769,7 +1797,7 @@ describe('invitation registration', () => {
 	}
 
 	async function register(username: string, invitationCode: string): Promise<Response> {
-		const captcha = await captchaProof();
+		const captcha = await captchaProof('register');
 		return fetch(`${baseUrl}/api/auth/register`, {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
@@ -1783,7 +1811,7 @@ describe('invitation registration', () => {
 	}
 
 	async function verifyInvitation(code: string, ip: string): Promise<Response> {
-		const captcha = await captchaProof();
+		const captcha = await captchaProof('invitation');
 		return fetch(`${baseUrl}/api/auth/invitation`, {
 			method: 'POST',
 			headers: { 'content-type': 'application/json', 'x-forwarded-for': ip },
@@ -2005,14 +2033,16 @@ describe('browser check', () => {
 		const challengeResponse = await fetch(`${baseUrl}/api/auth/captcha`);
 		expect(challengeResponse.status).toBe(200);
 		expect(challengeResponse.headers.get('cache-control')).toContain('no-store');
-		const challenge = (await challengeResponse.json()) as {
-			challenge: string;
-			difficulty: number;
-			token: string;
-		};
+		const challenge = (await challengeResponse.json()) as CaptchaChallenge;
 		expect(challenge.challenge).toMatch(/^[a-f0-9]{32}$/);
 		expect(challenge.difficulty).toBe(4);
+		expect(challenge.purpose).toBe('login');
 		expect(challenge.token).toContain('.');
+		expect(challenge.visual.image).toStartWith('data:image/svg+xml;base64,');
+		expect(challenge.visual.prompt).toBe('Click the star.');
+
+		const invalidPurpose = await fetch(`${baseUrl}/api/auth/captcha?purpose=setup`);
+		expect(invalidPurpose.status).toBe(422);
 
 		const payload = { username: 'captchauser', password: user.password };
 		const missing = await fetch(`${baseUrl}/api/auth/login`, {
@@ -2029,10 +2059,31 @@ describe('browser check', () => {
 				...payload,
 				captchaToken: challenge.token,
 				captchaNonce: 'not-a-nonce',
+				wasmProof: '0'.repeat(64),
 				signals: humanSignals,
 			}),
 		});
 		expect(invalid.status).toBe(403);
+
+		const wrongFlowProof = await captchaProof('register');
+		const wrongFlow = await fetch(`${baseUrl}/api/auth/login`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ ...payload, ...wrongFlowProof }),
+		});
+		expect(wrongFlow.status).toBe(403);
+
+		const badWasmProof = await captchaProof();
+		const invalidWasm = await fetch(`${baseUrl}/api/auth/login`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				...payload,
+				...badWasmProof,
+				wasmProof: '0'.repeat(64),
+			}),
+		});
+		expect(invalidWasm.status).toBe(403);
 
 		const automatedProof = await captchaProof();
 		const automated = await fetch(`${baseUrl}/api/auth/login`, {
@@ -2046,6 +2097,30 @@ describe('browser check', () => {
 		});
 		expect(automated.status).toBe(403);
 
+		const noEnvironmentProof = await captchaProof();
+		const noEnvironment = await fetch(`${baseUrl}/api/auth/login`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				...payload,
+				...noEnvironmentProof,
+				signals: { ...noEnvironmentProof.signals, environment: false },
+			}),
+		});
+		expect(noEnvironment.status).toBe(403);
+
+		const noInputProof = await captchaProof();
+		const noInput = await fetch(`${baseUrl}/api/auth/login`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				...payload,
+				...noInputProof,
+				signals: { ...noInputProof.signals, pointerDowns: 0, keyPresses: 0 },
+			}),
+		});
+		expect(noInput.status).toBe(403);
+
 		const proof = await captchaProof();
 		const accepted = await fetch(`${baseUrl}/api/auth/login`, {
 			method: 'POST',
@@ -2053,6 +2128,17 @@ describe('browser check', () => {
 			body: JSON.stringify({ ...payload, ...proof }),
 		});
 		expect(accepted.status).toBe(200);
+
+		const fallbackProof = await captchaProof('login', {
+			signals: { ...humanSignals, webdriver: true },
+			withVisual: true,
+		});
+		const fallbackAccepted = await fetch(`${baseUrl}/api/auth/login`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ ...payload, ...fallbackProof }),
+		});
+		expect(fallbackAccepted.status).toBe(200);
 
 		const replayed = await fetch(`${baseUrl}/api/auth/login`, {
 			method: 'POST',

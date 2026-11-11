@@ -7,3 +7,4 @@ export * from './realtime/bridge';
 export * from './quota';
 export * from './expiry';
 export * from './invitations';
+export * from './captcha';

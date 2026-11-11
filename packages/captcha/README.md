@@ -1,27 +1,51 @@
 # `@kuva/captcha`
 
-Self-contained proof-of-work captcha for Kuva. No third-party services, trackers or runtime dependencies.
+Self-contained proof-of-work captcha for Kuva. No third-party services or trackers; the only runtime dependency is a local WebAssembly hash module.
 
 - `@kuva/captcha/server` — creates signed, expiring challenges and verifies one-time solved proofs.
-- `@kuva/captcha/browser` — runs canvas/WebGL/automation checks, collects interaction signals and solves a challenge with the browser's built-in Web Crypto API.
+- `@kuva/captcha/browser` — runs canvas/WebGL/environment/automation checks, collects interaction signals and solves a challenge with the browser's built-in Web Crypto API. The shared score helpers decide when the visual fallback is required.
 - `@kuva/captcha` — shared types and defaults.
 
 ```ts
 import { CaptchaVerifier } from '@kuva/captcha/server';
 
 const captcha = new CaptchaVerifier(secret);
-const challenge = captcha.createChallenge();
-const ok = captcha.verify({ captchaToken, captchaNonce, signals });
+const challenge = captcha.createChallenge('login');
+const ok = await captcha.verify({ captchaToken, captchaNonce, wasmProof, signals }, 'login');
 ```
 
 ```ts
-import { collectCaptchaSignals, solveCaptchaChallenge } from '@kuva/captcha/browser';
+import {
+	collectCaptchaSignals,
+	solveCaptchaChallenge,
+	solveCaptchaWasm,
+} from '@kuva/captcha/browser';
 
 const startedAt = performance.now();
 const captchaNonce = await solveCaptchaChallenge(challenge);
-const signals = collectCaptchaSignals({ startedAt, pointerMoves, interacted });
+const wasmProof = await solveCaptchaWasm(challenge);
+const signals = collectCaptchaSignals({
+	startedAt,
+	pointerMoves,
+	pointerDowns,
+	keyPresses,
+	interacted,
+});
 ```
 
-The verifier rejects proofs that report automation, no real pointer/keyboard interaction, a shortcut under 1.2 seconds, or no working canvas/WebGL renderer. The browser signals are lightweight friction, not a trusted hardware attestation, so keep server-side rate limits in place.
+The browser also computes an Argon2id proof through `hash-wasm`'s WebAssembly module, bound to the signed challenge. The verifier recomputes the same 8 MiB, two-pass hash, so a solved challenge must include a valid WASM proof. This is a memory-hard check, not proof that the client is human.
 
-The verifier keeps its consumed-challenge cache in memory. Use one verifier per API process; in a multi-replica deployment each process enforces its own replay cache.
+Challenges are bound to a purpose (`login`, `invitation` or `register`), so a proof minted for one flow cannot be replayed on another. The verifier computes a local 0–1 human-confidence score from canvas/WebGL rendering, environment sanity, pointer/keyboard events, timing and automation flags. A score below `CAPTCHA_VISUAL_THRESHOLD` (0.5) triggers a signed visual fallback: the challenge response includes an SVG with a star, and the proof must include a click within the star's hit area. A low-confidence result therefore does not fail automatically; it gets one visual check instead.
+
+The verifier still rejects a challenge submitted less than 250 ms after it was issued, independent of the elapsed time the client claims, and every challenge is signed and single-use. The browser signals and visual answer are lightweight friction, not a trusted hardware attestation, so keep server-side rate limits in place.
+
+The verifier keeps a fallback cache in memory. Pass `consumeChallenge` to atomically claim each solved challenge in a shared store; Kuva uses Dragonfly so replay protection also holds across API replicas:
+
+```ts
+const captcha = new CaptchaVerifier(secret, {
+	consumeChallenge: async (challenge, expiresAt) => {
+		// Return false when the challenge was already consumed.
+		return await store.claim(challenge, expiresAt);
+	},
+});
+```

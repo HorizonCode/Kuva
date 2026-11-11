@@ -1,5 +1,10 @@
 <script lang="ts">
-	import type { CaptchaProof, CaptchaStatus } from '@kuva/captcha';
+	import type {
+		CaptchaProof,
+		CaptchaStatus,
+		CaptchaVisualAnswer,
+		CaptchaVisualChallenge,
+	} from '@kuva/captcha';
 	import CaptchaBox from '@kuva/captcha/CaptchaBox.svelte';
 	import { onMount, tick } from 'svelte';
 	import { goto } from '$app/navigation';
@@ -24,6 +29,8 @@
 	let captchaStatus = $state<CaptchaStatus>('idle');
 	let captchaError = $state<string | null>(null);
 	let captchaProof = $state<CaptchaProof | null>(null);
+	let captchaVisual = $state<CaptchaVisualChallenge | null>(null);
+	let visualResolver: ((answer: CaptchaVisualAnswer | null) => void) | null = null;
 
 	function nextPath(): string {
 		const raw = page.url.searchParams.get('next');
@@ -31,10 +38,34 @@
 		return '/gallery';
 	}
 
+	function cancelVisualCheck(): void {
+		const resolve = visualResolver;
+		visualResolver = null;
+		captchaVisual = null;
+		resolve?.(null);
+	}
+
 	function resetCaptcha(): void {
+		cancelVisualCheck();
 		captchaProof = null;
 		captchaError = null;
 		captchaStatus = 'idle';
+	}
+
+	function requestVisualCheck(
+		challenge: CaptchaVisualChallenge,
+	): Promise<CaptchaVisualAnswer | null> {
+		captchaVisual = challenge;
+		return new Promise((resolve) => {
+			visualResolver = resolve;
+		});
+	}
+
+	function answerVisualCheck(answer: CaptchaVisualAnswer): void {
+		const resolve = visualResolver;
+		visualResolver = null;
+		captchaVisual = null;
+		resolve?.(answer);
 	}
 
 	async function runCaptcha(): Promise<CaptchaProof | null> {
@@ -46,11 +77,14 @@
 		await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
 		try {
-			const proof = await solveCaptcha();
+			const proof = await solveCaptcha('login', { onVisual: requestVisualCheck });
 			captchaProof = proof;
+			captchaVisual = null;
+			visualResolver = null;
 			captchaStatus = 'success';
 			return proof;
 		} catch (cause) {
+			cancelVisualCheck();
 			captchaError =
 				cause instanceof Error ? cause.message : 'The browser check failed. Please try again.';
 			captchaStatus = 'error';
@@ -76,7 +110,7 @@
 
 	async function submit(event: SubmitEvent): Promise<void> {
 		event.preventDefault();
-		if (submitting) return;
+		if (submitting || captchaStatus === 'checking') return;
 		error = null;
 		submitting = true;
 		try {
@@ -233,13 +267,15 @@
 						status={captchaStatus}
 						error={captchaError}
 						disabled={submitting}
+						visual={captchaVisual}
 						onverify={() => void runCaptcha()}
+						onvisualanswer={answerVisualCheck}
 					/>
 					<Button
 						type="submit"
 						class="w-full"
 						loading={submitting}
-						disabled={submitting || !username || !password}
+						disabled={submitting || captchaStatus === 'checking' || !username || !password}
 					>
 						Sign in
 					</Button>
