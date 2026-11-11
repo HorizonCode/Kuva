@@ -5,11 +5,13 @@ export interface ShareCodeTarget {
 	kind: UploadKind;
 	pageUrl: string;
 	rawUrl: string;
+	targetUrl?: string | null;
 }
 
 export interface ShareCodes {
 	page: string;
 	direct: string;
+	directLabel: string;
 	markdown: string;
 	html: string;
 	bbcode: string;
@@ -30,7 +32,18 @@ function escapeHtml(value: string): string {
 
 export function shareCodes(target: ShareCodeTarget): ShareCodes {
 	const name = target.name.trim() || 'Kuva upload';
-	const direct = target.kind === 'image' || target.kind === 'file' ? target.rawUrl : target.pageUrl;
+	const direct =
+		target.kind === 'image' || target.kind === 'file'
+			? target.rawUrl
+			: target.kind === 'link'
+				? target.targetUrl?.trim() || target.pageUrl
+				: target.pageUrl;
+	const directLabel =
+		target.kind === 'image' || target.kind === 'file'
+			? 'Direct file'
+			: target.kind === 'link'
+				? 'Destination'
+				: 'Direct file';
 	const page = target.pageUrl;
 	const safeName = escapeMarkdown(name);
 	const htmlName = escapeHtml(name);
@@ -40,6 +53,7 @@ export function shareCodes(target: ShareCodeTarget): ShareCodes {
 	return {
 		page,
 		direct,
+		directLabel,
 		markdown:
 			target.kind === 'image' ? `![${safeName}](${target.rawUrl})` : `[${safeName}](${page})`,
 		html:

@@ -23,6 +23,16 @@
 	let copied = $state('');
 	let canNativeShare = $state(false);
 	const codes = $derived(target ? shareCodes(target) : null);
+	const links = $derived(
+		codes
+			? [
+					{ label: 'Share page', value: codes.page },
+					...(codes.direct === codes.page
+						? []
+						: [{ label: codes.directLabel, value: codes.direct }]),
+				]
+			: [],
+	);
 
 	onMount(() => {
 		canNativeShare = typeof navigator.share === 'function';
@@ -114,7 +124,7 @@
 					<QrCode class="text-mauve size-3.5" aria-hidden="true" />
 					<p class="text-text text-[11px] font-semibold">Links</p>
 				</div>
-				{#each [{ label: 'Share page', value: codes.page }, { label: 'Direct file', value: codes.direct }] as item (item.label)}
+				{#each links as item (item.label)}
 					<button
 						type="button"
 						class="border-surface1/45 bg-surface0/30 hover:border-mauve/35 flex w-full items-center gap-2 rounded-lg border px-3 py-2 text-left transition-colors"

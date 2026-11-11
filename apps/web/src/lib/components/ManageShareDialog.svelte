@@ -155,7 +155,7 @@
 								: 'The link returns not found until you enable it again.'}
 						</p>
 					</div>
-					<Switch bind:checked={shareEnabled} aria-label="Enable public link" />
+					<Switch bind:checked={shareEnabled} class="self-center" aria-label="Enable public link" />
 				</div>
 			</section>
 

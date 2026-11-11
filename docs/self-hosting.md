@@ -232,6 +232,8 @@ The outer proxy forwards all paths to `http://127.0.0.1:3001`; do not split `/ap
 
 The body limit must be at least `MAX_FILE_SIZE`. The examples use 30 MB, matching the bundled Caddyfile's limit for the default 25 MiB upload size; raise them together.
 
+Kuva's SvelteKit web app sends a `Link` response header listing the JavaScript and CSS chunks for the requested page. The largest app routes (`/upload` and `/gallery`) currently produce a header of roughly 4–5 KB. If the outer proxy's upstream response-header buffer is smaller, those routes return `502 Bad Gateway` while shorter pages still work. Set Nginx's `proxy_buffer_size` to at least 16 KB, keep Apache's `responsefieldsize` at 16 KB or more, and leave Caddy's `max_response_header` at its 10 MiB default.
+
 ### Nginx
 
 Put the `map` block in the `http` context (for example, in `nginx.conf` or a file included from it), then add the server blocks:
@@ -258,6 +260,9 @@ server {
     client_max_body_size 30m;
 
     location / {
+        # Kuva's largest preload headers are ~5 KB; Nginx defaults to 4 KB.
+        proxy_buffer_size 16k;
+
         proxy_pass http://127.0.0.1:3001;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -287,6 +292,8 @@ kuva.example.com {
         max_size 30MB
     }
 
+    # The default max_response_header is 10 MiB, well above Kuva's ~5 KB
+    # preload headers; no buffer override is needed.
     reverse_proxy 127.0.0.1:3001
 }
 ```
@@ -324,10 +331,14 @@ systemctl reload apache2
     # Keep the WebSocket route before the HTTP catch-all.
     ProxyPassMatch ^/api/ws$ ws://127.0.0.1:3001/api/ws
 
-    ProxyPass        / http://127.0.0.1:3001/
+    # Kuva's largest preload headers are ~5 KB; raise the default 8 KB
+    # response-header buffer for headroom.
+    ProxyPass        / http://127.0.0.1:3001/ responsefieldsize=16384
     ProxyPassReverse / http://127.0.0.1:3001/
 </VirtualHost>
 ```
+
+`responsefieldsize` requires Apache HTTP Server 2.4.34 or newer.
 
 If you replace Caddy entirely, route `/api`, `/i`, `/t`, `/f`, `/p`, `/s`, `/l`, `/og-card.png` and `/api/ws` to the API, route everything else to the web app, and leave `PUBLIC_API_URL` empty.
 
@@ -382,6 +393,7 @@ Test restores on a staging stack. A backup you have not restored is only a hope.
 | Login succeeds but next request is signed out | Use one public origin, matching Admin → Instance → Network or `BASE_URL`/`WEB_ORIGIN`, and leave `PUBLIC_API_URL` empty. Splitting origins breaks cookies and WebSockets. |
 | `http://localhost:3001` is dead               | Run `bun run dev`, which serves the web app on `:3001`; or start the Docker stack and open `APP_PORT` (default `3001`).                                                   |
 | `413` on uploads                              | Raise both `MAX_FILE_SIZE` and the proxy's body limit, then restart the stack.                                                                                            |
+| `502` on `/upload` or `/gallery`              | Raise the outer proxy's upstream response-header buffer; see [Reverse proxy](#reverse-proxy). Nginx defaults to 4 KB and needs at least 16 KB for Kuva's preload headers. |
 | Migrations fail                               | API container must include `apps/api/drizzle/meta/_journal.json`; run `bun run db:migrate` locally to inspect.                                                            |
 | Tests fail with missing `TEST_DATABASE_URL`   | Add it to `.env`; start `docker-compose.dev.yml`; ensure `kuva_test` exists.                                                                                              |
 | Port 5432 in use locally                      | Change `POSTGRES_PORT` and both database URLs to another port (for example `55432`).                                                                                      |

@@ -145,6 +145,7 @@
 					kind: share.kind,
 					pageUrl: canonicalUrl,
 					rawUrl: `${page.url.origin}${rawUrl}`,
+					targetUrl: share.targetUrl,
 				},
 	);
 	const ARCHIVE_FILE_PARAM = 'file';
@@ -776,7 +777,7 @@
 
 <div class="page-enter" class:h-full={data.fullscreen}>
 	{#if shareCodeTarget}
-		<div class="fixed top-20 right-4 z-40 sm:top-24 sm:right-6">
+		<div class="mb-3 flex justify-end sm:mb-4">
 			<UiButton
 				variant="secondary"
 				size="sm"

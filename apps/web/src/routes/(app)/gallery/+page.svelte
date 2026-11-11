@@ -59,6 +59,7 @@
 					kind: shareTarget.kind,
 					pageUrl: shareTarget.pageUrl,
 					rawUrl: shareTarget.rawUrl,
+					targetUrl: shareTarget.targetUrl,
 				}
 			: null,
 	);
