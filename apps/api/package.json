@@ -23,6 +23,7 @@
 		"@kuva/captcha": "workspace:*",
 		"@kuva/lib": "workspace:*",
 		"@kuva/shared": "workspace:*",
+		"@simplewebauthn/server": "^14.1.0",
 		"@sinclair/typebox": "^0.34.52",
 		"drizzle-orm": "^0.45.4",
 		"elysia": "^1.4.31",

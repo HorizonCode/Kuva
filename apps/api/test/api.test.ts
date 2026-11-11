@@ -355,6 +355,7 @@ afterEach(() => {
 
 afterAll(async () => {
 	runtime.stats.stop();
+	runtime.smart.stop();
 	await runtime.views.stop();
 	runtime.hub.stop();
 	await runtime.app.stop();

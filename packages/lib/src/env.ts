@@ -19,6 +19,9 @@ export interface AppConfig {
 	port: number;
 	host: string;
 	storagePath: string;
+	storageLowSpacePercent: number;
+	smartDevice: string | null;
+	smartCheckIntervalMs: number;
 	maxFileSize: number;
 	allowedTypes: string[];
 	stripMetadata: boolean;
@@ -101,6 +104,15 @@ export function loadConfig(): AppConfig {
 
 	const rawStorage = process.env.STORAGE_PATH?.trim() || './data/uploads';
 	const storagePath = isAbsolute(rawStorage) ? rawStorage : resolve(REPO_ROOT, rawStorage);
+	const smartDevice = process.env.SMART_DEVICE?.trim() || null;
+	const smartCheckIntervalMs = integer('SMART_CHECK_INTERVAL_MS', 900_000);
+	if (smartCheckIntervalMs < 60_000) {
+		throw new Error('SMART_CHECK_INTERVAL_MS must be at least 60000.');
+	}
+	const storageLowSpacePercent = integer('STORAGE_LOW_SPACE_PERCENT', 90);
+	if (storageLowSpacePercent < 1 || storageLowSpacePercent > 100) {
+		throw new Error('STORAGE_LOW_SPACE_PERCENT must be between 1 and 100.');
+	}
 
 	const allowedTypes = (
 		process.env.ALLOWED_TYPES?.trim()
@@ -145,6 +157,9 @@ export function loadConfig(): AppConfig {
 		port: integer('PORT', 3001),
 		host: process.env.HOST?.trim() || '0.0.0.0',
 		storagePath,
+		storageLowSpacePercent,
+		smartDevice,
+		smartCheckIntervalMs,
 		maxFileSize,
 		allowedTypes,
 		stripMetadata: bool('STRIP_METADATA', true),

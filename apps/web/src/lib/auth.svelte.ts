@@ -1,5 +1,13 @@
 import type { CaptchaProof } from '@kuva/captcha';
-import type { AuthResponse, InstanceSettingsDTO, UserDTO } from '@kuva/shared';
+import type {
+	AuthResponse,
+	InstanceSettingsDTO,
+	LoginResponse,
+	PasskeyDTO,
+	TwoFactorEnableResponse,
+	TwoFactorSetupResponse,
+	UserDTO,
+} from '@kuva/shared';
 import { goto } from '$app/navigation';
 import { apiErrorMessage, getApi } from './api';
 
@@ -51,14 +59,97 @@ class AuthStore {
 		}
 	}
 
-	async login(username: string, password: string, captcha: CaptchaProof): Promise<void> {
+	async login(
+		username: string,
+		password: string,
+		captcha: CaptchaProof,
+	): Promise<LoginResponse> {
 		const { data, error } = await getApi().api.auth.login.post({
 			username,
 			password,
 			...captcha,
 		});
 		if (error || !data) throw new Error(apiErrorMessage(error, 'Sign in failed.'));
+		if (!('twoFactorRequired' in data)) this.apply(data);
+		return data;
+	}
+
+	async verifyTwoFactor(challengeToken: string, code: string): Promise<void> {
+		const { data, error } = await getApi().api.auth['2fa'].verify.post({
+			challengeToken,
+			code,
+		});
+		if (error || !data) throw new Error(apiErrorMessage(error, 'That code is not valid.'));
 		this.apply(data);
+	}
+
+	async loginWithPasskey(): Promise<void> {
+		const options = await getApi().api.auth.passkey.options.post();
+		if (options.error || !options.data) {
+			throw new Error(apiErrorMessage(options.error, 'Could not start passkey sign-in.'));
+		}
+		const { startAuthentication } = await import('@simplewebauthn/browser');
+		const response = await startAuthentication({
+			optionsJSON: options.data.options as never,
+		});
+		const verified = await getApi().api.auth.passkey.verify.post({
+			flowToken: options.data.flowToken,
+			response,
+		});
+		if (verified.error || !verified.data) {
+			throw new Error(apiErrorMessage(verified.error, 'That passkey could not be verified.'));
+		}
+		this.apply(verified.data);
+	}
+
+	async listPasskeys(): Promise<PasskeyDTO[]> {
+		const { data, error } = await getApi().api.auth.passkeys.get();
+		if (error || !data) throw new Error(apiErrorMessage(error, 'Could not load passkeys.'));
+		return data.passkeys;
+	}
+
+	async registerPasskey(name: string): Promise<PasskeyDTO> {
+		const options = await getApi().api.auth.passkeys.options.post();
+		if (options.error || !options.data) {
+			throw new Error(apiErrorMessage(options.error, 'Could not start passkey setup.'));
+		}
+		const { startRegistration } = await import('@simplewebauthn/browser');
+		const response = await startRegistration({
+			optionsJSON: options.data.options as never,
+		});
+		const created = await getApi().api.auth.passkeys.post({
+			flowToken: options.data.flowToken,
+			response,
+			name: name.trim() || undefined,
+		});
+		if (created.error || !created.data) {
+			throw new Error(apiErrorMessage(created.error, 'Could not register this passkey.'));
+		}
+		return created.data;
+	}
+
+	async removePasskey(id: string): Promise<void> {
+		const { error } = await getApi().api.auth.passkeys({ id }).delete();
+		if (error) throw new Error(apiErrorMessage(error, 'Could not remove this passkey.'));
+	}
+
+	async beginTwoFactorSetup(): Promise<TwoFactorSetupResponse> {
+		const { data, error } = await getApi().api.auth['2fa'].setup.post();
+		if (error || !data) throw new Error(apiErrorMessage(error, 'Could not start two-factor setup.'));
+		return data;
+	}
+
+	async enableTwoFactor(code: string): Promise<TwoFactorEnableResponse> {
+		const { data, error } = await getApi().api.auth['2fa'].enable.post({ code });
+		if (error || !data) throw new Error(apiErrorMessage(error, 'Could not enable two-factor authentication.'));
+		this.user = data.user;
+		return data;
+	}
+
+	async disableTwoFactor(password: string, code: string): Promise<void> {
+		const { error } = await getApi().api.auth['2fa'].disable.post({ password, code });
+		if (error) throw new Error(apiErrorMessage(error, 'Could not disable two-factor authentication.'));
+		if (this.user) this.user = { ...this.user, twoFactorEnabled: false };
 	}
 
 	async changePassword(currentPassword: string, newPassword: string): Promise<number> {

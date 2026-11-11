@@ -46,6 +46,24 @@
 	let trashOpen = $state(false);
 	let shareTarget = $state<UploadDTO | null>(null);
 	let manageTarget = $state<UploadDTO | null>(null);
+	let bulkExpiry = $state('');
+	let bulkWorking = $state(false);
+	let searchTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function scheduleSearch(): void {
+		if (searchTimer) clearTimeout(searchTimer);
+		searchTimer = setTimeout(() => void gallery.reload(), 300);
+	}
+
+	async function bulkShare(input: {
+		shareDisabled?: boolean;
+		previewDisabled?: boolean;
+		expiresAt?: string | null;
+	}): Promise<void> {
+		bulkWorking = true;
+		await gallery.bulkShare(input);
+		bulkWorking = false;
+	}
 	const shareCodeTarget = $derived(
 		shareTarget
 			? {
@@ -81,7 +99,7 @@
 	const allVisibleSelected = $derived(
 		visible.length > 0 && visible.every((upload) => gallery.selectedIds.includes(upload.id)),
 	);
-	const anyUploads = $derived(gallery.uploads.length > 0);
+	const anyUploads = $derived(gallery.total > 0);
 
 	async function confirmBulkDelete(): Promise<void> {
 		deleting = true;
@@ -168,9 +186,7 @@
 		{#snippet badge()}
 			{#if anyUploads}
 				<Badge variant="secondary" class="h-6 px-2.5 text-[10px] tabular-nums">
-					{visible.length}{gallery.search || gallery.kindFilter !== 'all'
-						? ` / ${gallery.uploads.length}`
-						: ''}
+					{visible.length}{gallery.total > gallery.uploads.length ? ` / ${gallery.total}` : ''}
 				</Badge>
 			{/if}
 		{/snippet}
@@ -199,7 +215,7 @@
 					class="segment shrink-0"
 					data-active={gallery.kindFilter === filter.id}
 					aria-pressed={gallery.kindFilter === filter.id}
-					onclick={() => (gallery.kindFilter = filter.id)}
+					onclick={() => void gallery.setKindFilter(filter.id)}
 				>
 					{filter.label}
 					<span class="segment-count">{gallery.kindCounts[filter.id]}</span>
@@ -219,6 +235,7 @@
 					placeholder="Search name, short ID or URL…"
 					aria-label="Search uploads"
 					bind:value={gallery.search}
+					oninput={scheduleSearch}
 				/>
 				{#if gallery.search}
 					<UiButton
@@ -226,22 +243,40 @@
 						size="icon-sm"
 						class="absolute top-1/2 right-1 -translate-y-1/2"
 						aria-label="Clear search"
-						onclick={() => (gallery.search = '')}
+						onclick={() => {
+							gallery.search = '';
+							void gallery.reload();
+						}}
 					>
 						<X class="size-3.5" />
 					</UiButton>
 				{/if}
 			</div>
-			{#if anyUploads}
-				<UiButton
-					variant="ghost"
-					size="sm"
-					class="text-overlay0 hover:text-text self-start text-[11px] sm:self-auto"
-					onclick={toggleAll}
-				>
-					{allVisibleSelected ? 'Clear selection' : 'Select all'}
-				</UiButton>
-			{/if}
+			<div class="flex items-center gap-2 self-start sm:self-auto">
+				{#if gallery.tags.length > 0}
+					<select
+						class="border-surface1/50 bg-surface0/40 h-9 rounded-lg border px-2 text-[10px]"
+						aria-label="Filter by tag"
+						bind:value={gallery.tagFilter}
+						onchange={() => void gallery.setTagFilter(gallery.tagFilter)}
+					>
+						<option value="">All tags</option>
+						{#each gallery.tags as tag (tag)}
+							<option value={tag}>{tag}</option>
+						{/each}
+					</select>
+				{/if}
+				{#if anyUploads}
+					<UiButton
+						variant="ghost"
+						size="sm"
+						class="text-overlay0 hover:text-text text-[11px]"
+						onclick={toggleAll}
+					>
+						{allVisibleSelected ? 'Clear selection' : 'Select all'}
+					</UiButton>
+				{/if}
+			</div>
 		</div>
 	</div>
 
@@ -269,6 +304,21 @@
 				>
 					<FileText class="size-3.5" aria-hidden="true" />
 					Markdown
+				</Button>
+				<Button variant="ghost" size="sm" disabled={bulkWorking} onclick={() => void bulkShare({ shareDisabled: true })}>
+					<Link2 class="size-3.5" aria-hidden="true" />
+					Disable links
+				</Button>
+				<Button variant="ghost" size="sm" disabled={bulkWorking} onclick={() => void bulkShare({ shareDisabled: false })}>
+					<ExternalLink class="size-3.5" aria-hidden="true" />
+					Enable links
+				</Button>
+				<Input type="datetime-local" bind:value={bulkExpiry} class="h-8 w-40 text-[10px]" aria-label="Bulk expiry" />
+				<Button variant="ghost" size="sm" disabled={bulkWorking || !bulkExpiry} onclick={() => void bulkShare({ expiresAt: new Date(bulkExpiry).toISOString() })}>
+					Apply expiry
+				</Button>
+				<Button variant="ghost" size="sm" disabled={bulkWorking} onclick={() => void bulkShare({ expiresAt: null })}>
+					Clear expiry
 				</Button>
 				<Button variant="danger" size="sm" onclick={() => (confirmBulk = true)}>
 					<Trash2 class="size-3.5" aria-hidden="true" />
@@ -319,7 +369,8 @@
 					variant="secondary"
 					onclick={() => {
 						gallery.search = '';
-						gallery.kindFilter = 'all';
+						gallery.tagFilter = '';
+						void gallery.setKindFilter('all');
 					}}
 				>
 					Show everything
@@ -620,6 +671,13 @@
 					</Card>
 				{/each}
 			</div>
+			{#if gallery.hasMore}
+				<div class="mt-5 flex justify-center">
+					<Button variant="secondary" loading={gallery.loadingMore} onclick={() => void gallery.loadMore()}>
+						Load more
+					</Button>
+				</div>
+			{/if}
 		{/if}
 	</div>
 </div>

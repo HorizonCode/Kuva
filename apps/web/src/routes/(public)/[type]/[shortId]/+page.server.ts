@@ -2,6 +2,7 @@ import { error, fail, redirect } from '@sveltejs/kit';
 import { isDocumentViewable } from '@kuva/doc-viewer';
 import type { PublicShareDTO } from '@kuva/shared';
 import { internalApiBaseUrl } from '$lib/server/api';
+import { fileMediaKind } from '$lib/file-preview';
 import type { Actions, PageServerLoad } from './$types';
 
 const SHARE_KINDS = {
@@ -84,6 +85,7 @@ export const load: PageServerLoad = async ({ params, request, fetch, setHeaders,
 		(share.kind === 'text' ||
 			(share.kind === 'file' &&
 				(isDocumentViewable(share.extension || share.originalName, share.mimeType) ||
+					fileMediaKind(share) !== null ||
 					typeof share.text === 'string' ||
 					share.archive !== undefined)));
 

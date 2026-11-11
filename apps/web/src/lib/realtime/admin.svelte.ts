@@ -4,6 +4,7 @@ import type {
 	AdminUserDTO,
 	InvitationDTO,
 	SystemStats,
+	UploadKind,
 } from '@kuva/shared';
 import { apiErrorMessage, getApi } from '../api';
 import type { RealtimeClient } from './client.svelte';
@@ -14,6 +15,11 @@ class AdminStore {
 	invitations = $state<InvitationDTO[]>([]);
 	activity = $state<AdminActivityDTO[]>([]);
 	activityTotal = $state(0);
+	activitySearch = $state('');
+	activityKind = $state<UploadKind | 'all'>('all');
+	activityOffset = $state(0);
+	activityHasMore = $state(false);
+	private activityLimit = 50;
 	system = $state<AdminSystemDTO | null>(null);
 	loading = $state(false);
 	loaded = $state(false);
@@ -53,6 +59,9 @@ class AdminStore {
 						break;
 					case 'system.stats':
 						this.stats = event.payload.stats;
+						break;
+					case 'system.smart':
+						if (this.system) this.system = { ...this.system, smart: event.payload.smart };
 						break;
 					default:
 						break;
@@ -107,18 +116,61 @@ class AdminStore {
 	async loadActivity(force = false): Promise<void> {
 		if (this.activityLoading) return;
 		if (this.activityLoaded && !force) return;
+		if (force) this.activityOffset = 0;
 		this.activityLoading = true;
 		this.activityError = null;
 		try {
-			const { data, error } = await getApi().api.admin.activity.get();
+			const { data, error } = await getApi().api.admin.activity.get({
+				query: {
+					limit: this.activityLimit,
+					offset: this.activityOffset,
+					...(this.activitySearch.trim() ? { search: this.activitySearch.trim() } : {}),
+					...(this.activityKind !== 'all' ? { kind: this.activityKind } : {}),
+				},
+			});
 			if (error || !data) {
 				throw new Error(apiErrorMessage(error, 'Could not load recent activity.'));
 			}
 			this.activity = data.uploads;
 			this.activityTotal = data.total;
+			this.activityHasMore = data.uploads.length < data.total;
 			this.activityLoaded = true;
 		} catch (error) {
 			this.activityError = apiErrorMessage(error, 'Could not load recent activity.');
+		} finally {
+			this.activityLoading = false;
+		}
+	}
+
+	async setActivitySearch(search: string): Promise<void> {
+		this.activitySearch = search;
+		await this.loadActivity(true);
+	}
+
+	async setActivityKind(kind: UploadKind | 'all'): Promise<void> {
+		this.activityKind = kind;
+		await this.loadActivity(true);
+	}
+
+	async loadMoreActivity(): Promise<void> {
+		if (this.activityLoading || !this.activityHasMore) return;
+		this.activityOffset += this.activityLimit;
+		this.activityLoading = true;
+		try {
+			const { data, error } = await getApi().api.admin.activity.get({
+				query: {
+					limit: this.activityLimit,
+					offset: this.activityOffset,
+					...(this.activitySearch.trim() ? { search: this.activitySearch.trim() } : {}),
+					...(this.activityKind !== 'all' ? { kind: this.activityKind } : {}),
+				},
+			});
+			if (error || !data) throw new Error(apiErrorMessage(error, 'Could not load more activity.'));
+			this.activity = [...this.activity, ...data.uploads];
+			this.activityTotal = data.total;
+			this.activityHasMore = this.activity.length < data.total;
+		} catch (error) {
+			this.activityError = apiErrorMessage(error, 'Could not load more activity.');
 		} finally {
 			this.activityLoading = false;
 		}

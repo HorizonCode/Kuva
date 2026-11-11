@@ -3,13 +3,18 @@
 	import { page } from '$app/state';
 	import {
 		Activity,
+		AlertTriangle,
+		ArrowRight,
+		HardDrive,
 		LayoutDashboard,
 		Palette,
 		Server,
 		ShieldAlert,
+		ShieldCheck,
 		Ticket,
 		Users,
 	} from '@lucide/svelte';
+	import { formatBytes, relativeTime } from '@kuva/shared';
 	import type { Snippet } from 'svelte';
 	import { auth } from '$lib/auth.svelte';
 	import PageHeader from '$lib/components/PageHeader.svelte';
@@ -25,6 +30,15 @@
 			? admin.invitations.filter((invitation) => invitation.status === 'active').length
 			: null,
 	);
+	const smartFailure = $derived.by(() => {
+		const smart = admin.system?.smart;
+		return smart?.status === 'failing' ? smart : null;
+	});
+	const diskWarning = $derived.by(() => {
+		const disk = admin.system?.disk;
+		const threshold = admin.system?.lowSpaceThresholdPercent ?? 90;
+		return disk && disk.usedPercent >= threshold ? { disk, threshold } : null;
+	});
 	const sections = $derived([
 		{ href: '/admin', label: 'Overview', icon: LayoutDashboard, count: null },
 		{
@@ -41,6 +55,7 @@
 			icon: Activity,
 			count: admin.activityLoaded ? admin.activityTotal : null,
 		},
+		{ href: '/admin/security', label: 'Security', icon: ShieldCheck, count: null },
 		{ href: '/admin/system', label: 'System', icon: Server, count: null },
 	]);
 	const title = $derived(
@@ -52,8 +67,10 @@
 					? 'Instance · Admin'
 					: pathname === '/admin/activity'
 					? 'Activity · Admin'
-					: pathname === '/admin/system'
-						? 'System · Admin'
+					: pathname === '/admin/security'
+						? 'Security · Admin'
+						: pathname === '/admin/system'
+							? 'System · Admin'
 						: 'Admin',
 	);
 
@@ -103,13 +120,16 @@
 			description="Branding, accounts, invitations, activity and live system health."
 		/>
 
-		<nav class="segmented max-w-full overflow-x-auto" aria-label="Admin sections">
+		<nav
+			class="segmented hide-scrollbar flex max-w-full overflow-x-auto"
+			aria-label="Admin sections"
+		>
 			{#each sections as section (section.href)}
 				{@const Icon = section.icon}
 				{@const active = isActive(section.href)}
 				<a
 					href={section.href}
-					class="segment"
+					class="segment min-w-max flex-1"
 					data-active={active}
 					aria-current={active ? 'page' : undefined}
 				>
@@ -121,6 +141,67 @@
 				</a>
 			{/each}
 		</nav>
+
+		{#if smartFailure}
+			<div
+				role="alert"
+				class="border-red/25 bg-red/[0.055] mt-5 flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center sm:justify-between"
+			>
+				<div class="flex items-start gap-3">
+					<span
+						class="border-red/20 bg-red/10 text-red grid size-8 shrink-0 place-items-center rounded-xl border"
+					>
+						<AlertTriangle class="size-4" aria-hidden="true" />
+					</span>
+					<div>
+						<p class="text-red text-[12px] font-semibold">Uploads drive SMART failure</p>
+						<p class="text-subtext0 mt-1 max-w-2xl text-[10.5px] leading-5">
+							{smartFailure.model ?? smartFailure.device ?? 'The uploads drive'} reported a failing status
+							{relativeTime(smartFailure.checkedAt)}. Back up uploads and replace the drive.
+						</p>
+					</div>
+				</div>
+				<a
+					href="/admin/system"
+					class="text-red inline-flex shrink-0 items-center gap-1.5 text-[10.5px] font-medium transition-opacity hover:opacity-80"
+				>
+					View storage
+					<ArrowRight class="size-3" aria-hidden="true" />
+				</a>
+			</div>
+		{/if}
+
+		{#if diskWarning}
+			<div
+				role="alert"
+				class="border-yellow/25 bg-yellow/[0.055] mt-5 flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center sm:justify-between"
+			>
+				<div class="flex items-start gap-3">
+					<span
+						class="border-yellow/20 bg-yellow/10 text-yellow grid size-8 shrink-0 place-items-center rounded-xl border"
+					>
+						<HardDrive class="size-4" aria-hidden="true" />
+					</span>
+					<div class="min-w-0">
+						<p class="text-yellow text-[12px] font-semibold">
+							Uploads volume is running low on space
+						</p>
+						<p class="text-subtext0 mt-1 max-w-2xl text-[10.5px] leading-5">
+							{formatBytes(diskWarning.disk.availableBytes)} free on {diskWarning.disk.path}
+							({Math.round(diskWarning.disk.usedPercent)}% used). This is at or above the
+							configured {diskWarning.threshold}% warning threshold. New uploads may fail.
+						</p>
+					</div>
+				</div>
+				<a
+					href="/admin/system"
+					class="text-yellow inline-flex shrink-0 items-center gap-1.5 text-[10.5px] font-medium transition-opacity hover:opacity-80"
+				>
+					Storage details
+					<ArrowRight class="size-3" aria-hidden="true" />
+				</a>
+			</div>
+		{/if}
 
 		<div class="mt-7">
 			{@render children()}

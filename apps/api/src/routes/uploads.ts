@@ -4,6 +4,7 @@ import {
 	MAX_TEXT_BYTES,
 	MAX_UPLOAD_PAGE_SIZE,
 	MAX_URL_LENGTH,
+	RESUMABLE_UPLOAD_CHUNK_BYTES,
 	isRecord,
 	type ApiKeyScope,
 	type UploadSource,
@@ -28,6 +29,7 @@ import {
 	deleteUploadWithToken,
 	emptyTrashForActor,
 	findUploadById,
+	listUploadTags,
 	listUploads,
 	purgeUploadForActor,
 	restoreUploadForActor,
@@ -39,6 +41,13 @@ import {
 	trashUploadsForActor,
 	updateUpload,
 } from '../services/uploads';
+import {
+	abortResumableUpload,
+	appendResumableChunk,
+	completeResumableUpload,
+	createResumableUpload,
+	getResumableUpload,
+} from '../services/resumable';
 
 export interface UploadRouteDeps {
 	hub: RealtimeHub;
@@ -50,7 +59,11 @@ const uploadAuthPlugin = new Elysia({ name: 'kuva-upload-auth' }).macro({
 	kuvaUploadAuth: {
 		async resolve({ request }) {
 			const principal = await authenticateUpload(request, readSessionTokenFromRequest(request));
-			return { user: principal.user, apiKeyScopes: principal.scopes };
+			return {
+				user: principal.user,
+				apiKeyScopes: principal.scopes,
+				uploadMethod: principal.method,
+			};
 		},
 	},
 });
@@ -283,6 +296,7 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 				return listUploads(user.id, {
 					search: query.search,
 					kind: query.kind,
+					tag: query.tag,
 					trash: query.trash,
 					limit: query.limit,
 					offset: query.offset,
@@ -294,12 +308,146 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 				query: t.Object({
 					search: t.Optional(t.String({ maxLength: 120 })),
 					kind: t.Optional(
-						t.Union([t.Literal('image'), t.Literal('file'), t.Literal('text'), t.Literal('link')]),
+						t.Union([
+							t.Literal('image'),
+							t.Literal('file'),
+							t.Literal('files'),
+							t.Literal('text'),
+							t.Literal('link'),
+						]),
 					),
+					tag: t.Optional(t.String({ maxLength: 24 })),
 					trash: t.Optional(t.Boolean()),
 					limit: t.Optional(t.Number({ minimum: 1, maximum: MAX_UPLOAD_PAGE_SIZE })),
 					offset: t.Optional(t.Number({ minimum: 0 })),
 				}),
+			},
+		)
+		.get(
+			'/api/uploads/tags',
+			async ({ user, apiKeyScopes }) => {
+				requireScope(apiKeyScopes, 'read');
+				return { tags: await listUploadTags(user.id) };
+			},
+			{
+				kuvaUploadAuth: true,
+				detail: { tags: ['Uploads'], summary: 'List tags in the library' },
+			},
+		)
+		.post(
+			'/api/uploads/resumable',
+			async ({ user, body, request, set, apiKeyScopes, uploadMethod }) => {
+				requireScope(apiKeyScopes, 'upload');
+				assertUploadRate(deps, user.id, set);
+				const session = await createResumableUpload({
+					user,
+					kind: body.kind,
+					originalName: body.name,
+					mimeType: body.mimeType ?? 'application/octet-stream',
+					sizeBytes: body.sizeBytes,
+					source: readSource(request, uploadMethod === 'session'),
+				});
+				set.status = 201;
+				return {
+					id: session.id,
+					offsetBytes: Number(session.offsetBytes),
+					sizeBytes: Number(session.sizeBytes),
+					chunkSize: RESUMABLE_UPLOAD_CHUNK_BYTES,
+					expiresAt: session.expiresAt.toISOString(),
+				};
+			},
+			{
+				kuvaUploadAuth: true,
+				detail: { tags: ['Uploads'], summary: 'Start a resumable upload' },
+				body: t.Object({
+					name: t.String({ minLength: 1, maxLength: 255 }),
+					kind: t.Union([t.Literal('image'), t.Literal('file')]),
+					mimeType: t.Optional(t.String({ maxLength: 80 })),
+					sizeBytes: t.Integer({ minimum: 1, maximum: config.maxFileSize }),
+				}),
+			},
+		)
+		.get(
+			'/api/uploads/resumable/:id',
+			async ({ user, params, apiKeyScopes }) => {
+				requireScope(apiKeyScopes, 'upload');
+				const session = await getResumableUpload(params.id, user.id);
+				return {
+					id: session.id,
+					offsetBytes: Number(session.offsetBytes),
+					sizeBytes: Number(session.sizeBytes),
+					chunkSize: RESUMABLE_UPLOAD_CHUNK_BYTES,
+					expiresAt: session.expiresAt.toISOString(),
+				};
+			},
+			{
+				kuvaUploadAuth: true,
+				detail: { tags: ['Uploads'], summary: 'Get resumable upload progress' },
+				params: t.Object({ id: t.String() }),
+			},
+		)
+		.patch(
+			'/api/uploads/resumable/:id',
+			async ({ user, params, request, apiKeyScopes }) => {
+				requireScope(apiKeyScopes, 'upload');
+				const rawOffset = request.headers.get('upload-offset')?.trim();
+				if (!rawOffset || !/^\d+$/.test(rawOffset)) {
+					throw new ApiError(
+						422,
+						'Upload-Offset must be a non-negative integer.',
+						'invalid_upload_offset',
+					);
+				}
+				const offset = Number(rawOffset);
+				if (!Number.isSafeInteger(offset)) {
+					throw new ApiError(422, 'Upload-Offset is too large.', 'invalid_upload_offset');
+				}
+				const contentLength = Number(request.headers.get('content-length') ?? NaN);
+				if (Number.isFinite(contentLength) && contentLength > RESUMABLE_UPLOAD_CHUNK_BYTES) {
+					throw new ApiError(413, 'Upload chunks are too large.', 'chunk_too_large');
+				}
+				const data = new Uint8Array(await request.arrayBuffer());
+				const nextOffset = await appendResumableChunk(params.id, user.id, offset, data);
+				return { offsetBytes: nextOffset };
+			},
+			{
+				kuvaUploadAuth: true,
+				detail: { tags: ['Uploads'], summary: 'Append a resumable upload chunk' },
+				params: t.Object({ id: t.String() }),
+				parse: 'none',
+			},
+		)
+		.post(
+			'/api/uploads/resumable/:id/complete',
+			async ({ user, params, request, set, apiKeyScopes }) => {
+				requireScope(apiKeyScopes, 'upload');
+				const result = await completeResumableUpload(
+					params.id,
+					user,
+					readShareOptions(request),
+					deps,
+				);
+				set.status = 201;
+				return result;
+			},
+			{
+				kuvaUploadAuth: true,
+				detail: { tags: ['Uploads'], summary: 'Finalize a resumable upload' },
+				params: t.Object({ id: t.String() }),
+				parse: 'none',
+			},
+		)
+		.delete(
+			'/api/uploads/resumable/:id',
+			async ({ user, params, apiKeyScopes }) => {
+				requireScope(apiKeyScopes, 'upload');
+				await abortResumableUpload(params.id, user.id);
+				return { ok: true };
+			},
+			{
+				kuvaUploadAuth: true,
+				detail: { tags: ['Uploads'], summary: 'Abort a resumable upload' },
+				params: t.Object({ id: t.String() }),
 			},
 		)
 		.get(
@@ -379,6 +527,7 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 						sharePassword: body.sharePassword,
 						currentSharePassword: body.currentSharePassword,
 						maxDownloads: body.maxDownloads,
+						tags: body.tags,
 					},
 					user,
 					deps,
@@ -400,6 +549,7 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 					maxDownloads: t.Optional(
 						t.Union([t.Integer({ minimum: 1, maximum: MAX_DOWNLOAD_LIMIT }), t.Null()]),
 					),
+					tags: t.Optional(t.Array(t.String({ maxLength: 24 }), { maxItems: 12 })),
 				}),
 			},
 		)
@@ -440,6 +590,45 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 				kuvaUploadAuth: true,
 				detail: { tags: ['Uploads'], summary: 'Permanently delete a trashed upload' },
 				params: t.Object({ id: t.String() }),
+			},
+		)
+		.post(
+			'/api/uploads/bulk-share',
+			async ({ user, body, apiKeyScopes }) => {
+				requireScope(apiKeyScopes, 'upload');
+				if (
+					body.shareDisabled === undefined &&
+					body.previewDisabled === undefined &&
+					body.expiresAt === undefined
+				) {
+					throw new ApiError(422, 'Choose a share setting to update.', 'validation_error');
+				}
+				const updated = [];
+				for (const id of body.ids) {
+					updated.push(
+						await updateUpload(
+							id,
+							{
+								shareDisabled: body.shareDisabled,
+								previewDisabled: body.previewDisabled,
+								expiresAt: readUpdateExpiry(body.expiresAt),
+							},
+							user,
+							deps,
+						),
+					);
+				}
+				return { uploads: updated };
+			},
+			{
+				kuvaUploadAuth: true,
+				detail: { tags: ['Uploads'], summary: 'Update share settings for multiple uploads' },
+				body: t.Object({
+					ids: t.Array(t.String(), { minItems: 1, maxItems: MAX_BULK_DELETE }),
+					shareDisabled: t.Optional(t.Boolean()),
+					previewDisabled: t.Optional(t.Boolean()),
+					expiresAt: t.Optional(t.Union([t.String({ maxLength: 64 }), t.Null()])),
+				}),
 			},
 		)
 		.post(

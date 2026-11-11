@@ -1,5 +1,11 @@
-import type { QuotaDTO, UploadDTO, UploadResponse } from '@kuva/shared';
-import { isRecord } from '@kuva/shared';
+import type {
+	QuotaDTO,
+	ResumableUploadSession,
+	UploadDTO,
+	UploadKindCounts,
+	UploadResponse,
+} from '@kuva/shared';
+import { RESUMABLE_UPLOAD_CHUNK_BYTES, isRecord } from '@kuva/shared';
 import { apiErrorMessage, getApi, getApiBaseUrl } from '../api';
 import type { RealtimeClient } from './client.svelte';
 import { toasts } from '../toasts.svelte';
@@ -8,11 +14,14 @@ export interface UploadTask {
 	id: string;
 	name: string;
 	kind: 'image' | 'file';
+	mode: 'direct' | 'resumable';
 	sizeBytes: number;
 	progress: number;
+	uploadedBytes: number;
 	status: 'queued' | 'uploading' | 'done' | 'error';
 	error?: string;
 	result?: UploadDTO;
+	sessionId?: string;
 }
 
 export interface ShareOptions {
@@ -31,6 +40,7 @@ export interface UpdateShareInput {
 	sharePassword?: string | null;
 	currentSharePassword?: string;
 	maxDownloads?: number | null;
+	tags?: string[];
 }
 
 export type GalleryFilter = 'all' | 'image' | 'files' | 'link';
@@ -61,6 +71,45 @@ function readServerError(text: string, fallback: string): string {
 	return fallback;
 }
 
+class RetryableUploadError extends Error {}
+
+function parseResumableSession(text: string): ResumableUploadSession {
+	const parsed: unknown = JSON.parse(text);
+	if (
+		!isRecord(parsed) ||
+		typeof parsed.id !== 'string' ||
+		typeof parsed.offsetBytes !== 'number' ||
+		typeof parsed.sizeBytes !== 'number' ||
+		typeof parsed.chunkSize !== 'number' ||
+		typeof parsed.expiresAt !== 'string'
+	) {
+		throw new Error('The server returned an unexpected upload session.');
+	}
+	return parsed as unknown as ResumableUploadSession;
+}
+
+function parseChunkOffset(text: string): number {
+	const parsed: unknown = JSON.parse(text);
+	if (!isRecord(parsed) || typeof parsed.offsetBytes !== 'number') {
+		throw new RetryableUploadError('The server did not confirm the upload offset.');
+	}
+	return parsed.offsetBytes;
+}
+
+function sleep(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function shareHeaders(options?: ShareOptions): Record<string, string> {
+	const headers: Record<string, string> = {};
+	if (options?.password) headers['X-Kuva-Share-Password'] = options.password;
+	if (options?.deleteOnRead) headers['X-Kuva-Delete-On-Read'] = '1';
+	if (options?.previewDisabled) headers['X-Kuva-No-Preview'] = '1';
+	if (options?.expiresAt) headers['X-Kuva-Expires-At'] = options.expiresAt;
+	if (options?.maxDownloads) headers['X-Kuva-Max-Downloads'] = String(options.maxDownloads);
+	return headers;
+}
+
 class GalleryStore {
 	uploads = $state<UploadDTO[]>([]);
 	quota = $state<QuotaDTO | null>(null);
@@ -68,6 +117,11 @@ class GalleryStore {
 	loading = $state(false);
 	loaded = $state(false);
 	error = $state<string | null>(null);
+	total = $state(0);
+	counts = $state<UploadKindCounts>({ all: 0, image: 0, files: 0, link: 0 });
+	tags = $state<string[]>([]);
+	tagFilter = $state('');
+	loadingMore = $state(false);
 	search = $state('');
 	kindFilter = $state<GalleryFilter>('all');
 	selectedIds = $state<string[]>([]);
@@ -78,40 +132,33 @@ class GalleryStore {
 	private bound = false;
 	private cleanupFns: Array<() => void> = [];
 	private announceTimer: ReturnType<typeof setTimeout> | null = null;
+	private uploadInputs = new Map<
+		string,
+		{ file: File; kind: 'image' | 'file'; options?: ShareOptions }
+	>();
+	private activeXhrs = new Map<string, XMLHttpRequest>();
+	private cancelled = new Set<string>();
 
 	get filtered(): UploadDTO[] {
-		const query = this.search.trim().toLowerCase();
-		return this.uploads.filter((upload) => {
-			if (
-				this.kindFilter !== 'all' &&
-				!(this.kindFilter === 'files'
-					? upload.kind === 'file' || upload.kind === 'text'
-					: upload.kind === this.kindFilter)
-			) {
-				return false;
-			}
-			if (!query) return true;
-			return (
-				upload.name.toLowerCase().includes(query) ||
-				upload.originalName.toLowerCase().includes(query) ||
-				upload.shortId.toLowerCase().includes(query) ||
-				(upload.targetUrl?.toLowerCase().includes(query) ?? false)
-			);
-		});
+		return this.uploads;
 	}
 
-	get kindCounts(): Record<GalleryFilter, number> {
-		const counts: Record<GalleryFilter, number> = {
-			all: this.uploads.length,
-			image: 0,
-			files: 0,
-			link: 0,
+	get kindCounts(): UploadKindCounts {
+		return this.counts;
+	}
+
+	get hasMore(): boolean {
+		return this.uploads.length < this.total;
+	}
+
+	private query(offset: number): Record<string, string | number> {
+		return {
+			limit: 60,
+			offset,
+			...(this.search.trim() ? { search: this.search.trim() } : {}),
+			...(this.kindFilter !== 'all' ? { kind: this.kindFilter } : {}),
+			...(this.tagFilter ? { tag: this.tagFilter } : {}),
 		};
-		for (const upload of this.uploads) {
-			const bucket = upload.kind === 'file' || upload.kind === 'text' ? 'files' : upload.kind;
-			counts[bucket] += 1;
-		}
-		return counts;
 	}
 
 	get selected(): UploadDTO[] {
@@ -203,16 +250,27 @@ class GalleryStore {
 		this.loading = true;
 		this.error = null;
 		try {
-			const { data, error } = await getApi().api.realtime.sync.get();
-			if (error || !data) {
-				this.error = apiErrorMessage(error, 'Could not load your gallery.');
+			const [sync, list, tagList] = await Promise.all([
+				getApi().api.realtime.sync.get(),
+				getApi().api.uploads.get({ query: this.query(0) as never }),
+				getApi().api.uploads.tags.get(),
+			]);
+			if (sync.error || !sync.data) {
+				this.error = apiErrorMessage(sync.error, 'Could not load your gallery.');
 				return;
 			}
-			this.uploads = data.uploads;
-			this.quota = data.quota;
+			if (list.error || !list.data) {
+				this.error = apiErrorMessage(list.error, 'Could not load your gallery.');
+				return;
+			}
+			this.quota = sync.data.quota;
+			this.uploads = list.data.uploads;
+			this.total = list.data.total;
+			this.counts = list.data.counts;
+			this.tags = tagList.data?.tags ?? [];
 			this.loaded = true;
 			this.selectedIds = this.selectedIds.filter((id) =>
-				data.uploads.some((upload) => upload.id === id),
+				list.data!.uploads.some((upload) => upload.id === id),
 			);
 		} catch (error) {
 			this.error = apiErrorMessage(error, 'Could not load your gallery.');
@@ -221,9 +279,62 @@ class GalleryStore {
 		}
 	}
 
+	async reload(): Promise<void> {
+		this.loaded = false;
+		await this.load(true);
+	}
+
+	async setKindFilter(filter: GalleryFilter): Promise<void> {
+		this.kindFilter = filter;
+		await this.reload();
+	}
+
+	async setTagFilter(tag: string): Promise<void> {
+		this.tagFilter = tag;
+		await this.reload();
+	}
+
+	async loadMore(): Promise<void> {
+		if (this.loadingMore || !this.hasMore) return;
+		this.loadingMore = true;
+		try {
+			const { data, error } = await getApi().api.uploads.get({
+				query: this.query(this.uploads.length) as never,
+			});
+			if (error || !data) throw new Error(apiErrorMessage(error, 'Could not load more uploads.'));
+			const seen = new Set(this.uploads.map((upload) => upload.id));
+			this.uploads = [...this.uploads, ...data.uploads.filter((upload) => !seen.has(upload.id))];
+			this.total = data.total;
+			this.counts = data.counts;
+		} catch (error) {
+			toasts.error('Could not load more', apiErrorMessage(error));
+		} finally {
+			this.loadingMore = false;
+		}
+	}
+
 	async resync(): Promise<void> {
 		this.loaded = false;
 		await this.load(true);
+	}
+
+	async bulkShare(input: {
+		shareDisabled?: boolean;
+		previewDisabled?: boolean;
+		expiresAt?: string | null;
+	}): Promise<boolean> {
+		const ids = [...this.selectedIds];
+		if (ids.length === 0) return false;
+		try {
+			const { data, error } = await getApi().api.uploads['bulk-share'].post({ ids, ...input });
+			if (error || !data) throw new Error(apiErrorMessage(error, 'Could not update those shares.'));
+			for (const upload of data.uploads) this.upsert(upload);
+			toasts.success(`${data.uploads.length} ${data.uploads.length === 1 ? 'share' : 'shares'} updated`);
+			return true;
+		} catch (error) {
+			toasts.error('Bulk share update failed', apiErrorMessage(error));
+			return false;
+		}
 	}
 
 	async fetchUpload(id: string): Promise<UploadDTO | null> {
@@ -271,6 +382,7 @@ class GalleryStore {
 
 	remove(id: string): void {
 		this.uploads = this.uploads.filter((upload) => upload.id !== id);
+		this.total = Math.max(0, this.total - 1);
 		this.selectedIds = this.selectedIds.filter((selected) => selected !== id);
 	}
 
@@ -412,6 +524,7 @@ class GalleryStore {
 				return false;
 			}
 			toasts.success(`${ids.length} ${ids.length === 1 ? 'upload' : 'uploads'} moved to trash`);
+			await this.reload();
 			return true;
 		} catch (error) {
 			this.uploads = snapshot;
@@ -459,6 +572,7 @@ class GalleryStore {
 			...(input.previewDisabled !== undefined ? { previewDisabled: input.previewDisabled } : {}),
 			...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
 			...(input.maxDownloads !== undefined ? { maxDownloads: input.maxDownloads } : {}),
+			...(input.tags !== undefined ? { tags: input.tags } : {}),
 			...(input.sharePassword !== undefined
 				? {
 						passwordProtected: input.sharePassword !== null,
@@ -510,14 +624,20 @@ class GalleryStore {
 					id: crypto.randomUUID(),
 					name: file.name,
 					kind,
+					mode: file.size >= RESUMABLE_UPLOAD_CHUNK_BYTES ? 'resumable' : 'direct',
 					sizeBytes: file.size,
 					progress: 0,
+					uploadedBytes: 0,
 					status: 'queued',
 				},
 			});
 		}
 
 		if (accepted.length === 0) return;
+		for (const item of accepted) {
+			this.uploadInputs.set(item.task.id, { file: item.file, kind: item.kind, options });
+			this.cancelled.delete(item.task.id);
+		}
 		this.tasks = [...this.tasks, ...accepted.map((item) => item.task)];
 
 		const queue = [...accepted];
@@ -593,61 +713,79 @@ class GalleryStore {
 		kind: 'image' | 'file',
 		options?: ShareOptions,
 	): Promise<void> {
-		this.patchTask(taskId, { status: 'uploading' });
+		this.patchTask(taskId, { status: 'uploading', error: undefined });
+		try {
+			const upload =
+				file.size >= RESUMABLE_UPLOAD_CHUNK_BYTES
+					? await this.uploadResumable(file, taskId, kind, options)
+					: await this.uploadDirect(file, taskId, kind, options);
+			this.uploadInputs.delete(taskId);
+			this.upsert(upload);
+			this.patchTask(taskId, {
+				progress: 100,
+				uploadedBytes: upload.sizeBytes,
+				status: 'done',
+				result: upload,
+			});
+			toasts.success('Upload complete', upload.name);
+		} catch (error) {
+			if (this.cancelled.has(taskId)) return;
+			const message =
+				error instanceof Error ? error.message : 'Network error while uploading.';
+			this.patchTask(taskId, { status: 'error', error: message });
+			toasts.error('Upload failed', message);
+		}
+	}
 
-		return new Promise((resolve) => {
+	private uploadDirect(
+		file: File,
+		taskId: string,
+		kind: 'image' | 'file',
+		options?: ShareOptions,
+	): Promise<UploadDTO> {
+		return new Promise((resolve, reject) => {
 			const xhr = new XMLHttpRequest();
+			this.activeXhrs.set(taskId, xhr);
 			xhr.open(
 				'POST',
 				`${getApiBaseUrl()}${kind === 'image' ? '/api/upload' : '/api/upload/file'}`,
 			);
 			xhr.withCredentials = true;
 			xhr.setRequestHeader('X-Kuva-Source', 'web');
-			if (options?.password) xhr.setRequestHeader('X-Kuva-Share-Password', options.password);
-			if (options?.deleteOnRead) xhr.setRequestHeader('X-Kuva-Delete-On-Read', '1');
-			if (options?.previewDisabled) xhr.setRequestHeader('X-Kuva-No-Preview', '1');
-			if (options?.expiresAt) xhr.setRequestHeader('X-Kuva-Expires-At', options.expiresAt);
-			if (options?.maxDownloads) {
-				xhr.setRequestHeader('X-Kuva-Max-Downloads', String(options.maxDownloads));
+			for (const [name, value] of Object.entries(shareHeaders(options))) {
+				xhr.setRequestHeader(name, value);
 			}
 
 			xhr.upload.addEventListener('progress', (event) => {
 				if (!event.lengthComputable) return;
-				const progress = Math.round((event.loaded / event.total) * 100);
-				this.patchTask(taskId, { progress });
+				this.patchTask(taskId, {
+					progress: Math.min(99, Math.round((event.loaded / event.total) * 100)),
+					uploadedBytes: event.loaded,
+				});
 			});
 
 			xhr.addEventListener('load', () => {
+				this.activeXhrs.delete(taskId);
 				if (xhr.status >= 200 && xhr.status < 300) {
 					try {
-						const response = parseUploadResponse(xhr.responseText);
-						this.upsert(response.upload);
-						this.patchTask(taskId, {
-							progress: 100,
-							status: 'done',
-							result: response.upload,
-						});
-						toasts.success('Upload complete', response.upload.name);
+						resolve(parseUploadResponse(xhr.responseText).upload);
 					} catch (error) {
-						const message = error instanceof Error ? error.message : 'Unexpected response';
-						this.patchTask(taskId, { status: 'error', error: message });
-						toasts.error('Upload failed', message);
+						reject(error);
 					}
-				} else {
-					const message = readServerError(xhr.responseText, `Upload failed (${xhr.status})`);
-					this.patchTask(taskId, { status: 'error', error: message });
-					toasts.error('Upload failed', message);
+					return;
 				}
-				resolve();
+				reject(
+					new Error(readServerError(xhr.responseText, `Upload failed (${xhr.status})`)),
+				);
 			});
 
 			xhr.addEventListener('error', () => {
-				this.patchTask(taskId, {
-					status: 'error',
-					error: 'Network error while uploading.',
-				});
-				toasts.error('Upload failed', 'Network error while uploading.');
-				resolve();
+				this.activeXhrs.delete(taskId);
+				reject(new Error('Network error while uploading.'));
+			});
+			xhr.addEventListener('abort', () => {
+				this.activeXhrs.delete(taskId);
+				reject(new DOMException('Upload cancelled.', 'AbortError'));
 			});
 
 			const form = new FormData();
@@ -656,15 +794,254 @@ class GalleryStore {
 		});
 	}
 
+	private async uploadResumable(
+		file: File,
+		taskId: string,
+		kind: 'image' | 'file',
+		options?: ShareOptions,
+	): Promise<UploadDTO> {
+		const task = this.tasks.find((item) => item.id === taskId);
+		let sessionId = task?.sessionId;
+		let offset = task?.uploadedBytes ?? 0;
+
+		if (sessionId) {
+			try {
+				const remote = await this.fetchResumableSession(sessionId);
+				offset = remote.offsetBytes;
+			} catch {
+				sessionId = undefined;
+				offset = 0;
+			}
+		}
+
+		if (!sessionId) {
+			const session = await this.createResumableSession(file, kind);
+			sessionId = session.id;
+			offset = session.offsetBytes;
+			this.patchTask(taskId, {
+				sessionId,
+				uploadedBytes: offset,
+				progress: Math.round((offset / file.size) * 100),
+			});
+		}
+
+		let failures = 0;
+		while (offset < file.size) {
+			this.throwIfCancelled(taskId);
+			const end = Math.min(offset + RESUMABLE_UPLOAD_CHUNK_BYTES, file.size);
+			try {
+				offset = await this.sendChunk(
+					sessionId,
+					file.slice(offset, end),
+					offset,
+					file.size,
+					taskId,
+				);
+				failures = 0;
+				this.patchTask(taskId, {
+					uploadedBytes: offset,
+					progress: Math.min(99, Math.round((offset / file.size) * 100)),
+				});
+			} catch (error) {
+				this.throwIfCancelled(taskId);
+				if (!(error instanceof RetryableUploadError) || failures >= 4) throw error;
+				failures += 1;
+				await sleep(600 * 2 ** (failures - 1));
+				try {
+					const remote = await this.fetchResumableSession(sessionId);
+					offset = remote.offsetBytes;
+					this.patchTask(taskId, {
+						uploadedBytes: offset,
+						progress: Math.min(99, Math.round((offset / file.size) * 100)),
+					});
+				} catch {
+					// Keep the last known offset and let the retry decide.
+				}
+			}
+		}
+
+		return (await this.finishResumable(sessionId, options)).upload;
+	}
+
+	private async createResumableSession(
+		file: File,
+		kind: 'image' | 'file',
+	): Promise<ResumableUploadSession> {
+		const response = await fetch(`${getApiBaseUrl()}/api/uploads/resumable`, {
+			method: 'POST',
+			credentials: 'include',
+			headers: {
+				'content-type': 'application/json',
+				'X-Kuva-Source': 'web',
+			},
+			body: JSON.stringify({
+				name: file.name,
+				kind,
+				mimeType: file.type || 'application/octet-stream',
+				sizeBytes: file.size,
+			}),
+		});
+		const text = await response.text();
+		if (!response.ok) {
+			throw new Error(readServerError(text, `Could not start upload (${response.status})`));
+		}
+		return parseResumableSession(text);
+	}
+
+	private async fetchResumableSession(id: string): Promise<ResumableUploadSession> {
+		const response = await fetch(
+			`${getApiBaseUrl()}/api/uploads/resumable/${encodeURIComponent(id)}`,
+			{ credentials: 'include' },
+		);
+		const text = await response.text();
+		if (!response.ok) {
+			throw new Error(readServerError(text, `Could not resume upload (${response.status})`));
+		}
+		return parseResumableSession(text);
+	}
+
+	private sendChunk(
+		sessionId: string,
+		chunk: Blob,
+		offset: number,
+		total: number,
+		taskId: string,
+	): Promise<number> {
+		return new Promise((resolve, reject) => {
+			const xhr = new XMLHttpRequest();
+			this.activeXhrs.set(taskId, xhr);
+			xhr.open(
+				'PATCH',
+				`${getApiBaseUrl()}/api/uploads/resumable/${encodeURIComponent(sessionId)}`,
+			);
+			xhr.withCredentials = true;
+			xhr.timeout = 120_000;
+			xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+			xhr.setRequestHeader('Upload-Offset', String(offset));
+
+			xhr.upload.addEventListener('progress', (event) => {
+				if (!event.lengthComputable) return;
+				this.patchTask(taskId, {
+					progress: Math.min(99, Math.round(((offset + event.loaded) / total) * 100)),
+				});
+			});
+
+			xhr.addEventListener('load', () => {
+				this.activeXhrs.delete(taskId);
+				if (xhr.status >= 200 && xhr.status < 300) {
+					try {
+						resolve(parseChunkOffset(xhr.responseText));
+					} catch (error) {
+						reject(error);
+					}
+					return;
+				}
+				const message = readServerError(
+					xhr.responseText,
+					`Chunk upload failed (${xhr.status})`,
+				);
+				if (xhr.status === 409 || xhr.status >= 500) {
+					reject(new RetryableUploadError(message));
+					return;
+				}
+				reject(new Error(message));
+			});
+
+			xhr.addEventListener('error', () => {
+				this.activeXhrs.delete(taskId);
+				reject(new RetryableUploadError('Network error while uploading a chunk.'));
+			});
+			xhr.addEventListener('timeout', () => {
+				this.activeXhrs.delete(taskId);
+				reject(new RetryableUploadError('The upload chunk timed out.'));
+			});
+			xhr.addEventListener('abort', () => {
+				this.activeXhrs.delete(taskId);
+				reject(new DOMException('Upload cancelled.', 'AbortError'));
+			});
+
+			xhr.send(chunk);
+		});
+	}
+
+	private async finishResumable(
+		sessionId: string,
+		options?: ShareOptions,
+	): Promise<UploadResponse> {
+		const response = await fetch(
+			`${getApiBaseUrl()}/api/uploads/resumable/${encodeURIComponent(sessionId)}/complete`,
+			{
+				method: 'POST',
+				credentials: 'include',
+				headers: { 'X-Kuva-Source': 'web', ...shareHeaders(options) },
+			},
+		);
+		const text = await response.text();
+		if (!response.ok) {
+			throw new Error(readServerError(text, `Could not finish upload (${response.status})`));
+		}
+		return parseUploadResponse(text);
+	}
+
+	private throwIfCancelled(taskId: string): void {
+		if (this.cancelled.has(taskId)) {
+			throw new DOMException('Upload cancelled.', 'AbortError');
+		}
+	}
+
 	private patchTask(id: string, patch: Partial<UploadTask>): void {
 		this.tasks = this.tasks.map((task) => (task.id === id ? { ...task, ...patch } : task));
 	}
 
+	retryTask(id: string): void {
+		const input = this.uploadInputs.get(id);
+		const task = this.tasks.find((item) => item.id === id);
+		if (!input || !task) return;
+		this.cancelled.delete(id);
+		this.patchTask(id, {
+			status: 'queued',
+			error: undefined,
+			progress: task.mode === 'resumable' ? task.progress : 0,
+			uploadedBytes: task.mode === 'resumable' ? task.uploadedBytes : 0,
+		});
+		void this.uploadOne(input.file, id, input.kind, input.options);
+	}
+
+	cancelTask(id: string): void {
+		const task = this.tasks.find((item) => item.id === id);
+		if (!task) return;
+		this.cancelled.add(id);
+		this.activeXhrs.get(id)?.abort();
+		this.activeXhrs.delete(id);
+		if (task.sessionId) {
+			void fetch(
+				`${getApiBaseUrl()}/api/uploads/resumable/${encodeURIComponent(task.sessionId)}`,
+				{ method: 'DELETE', credentials: 'include' },
+			).catch(() => undefined);
+		}
+		this.uploadInputs.delete(id);
+		this.tasks = this.tasks.filter((item) => item.id !== id);
+	}
+
 	dismissTask(id: string): void {
+		const task = this.tasks.find((item) => item.id === id);
+		if (!task) return;
+		if (task.status === 'queued' || task.status === 'uploading') {
+			this.cancelTask(id);
+			return;
+		}
+		this.uploadInputs.delete(id);
+		this.cancelled.delete(id);
 		this.tasks = this.tasks.filter((task) => task.id !== id);
 	}
 
 	clearFinishedTasks(): void {
+		for (const task of this.tasks) {
+			if (task.status === 'done' || task.status === 'error') {
+				this.uploadInputs.delete(task.id);
+				this.cancelled.delete(task.id);
+			}
+		}
 		this.tasks = this.tasks.filter(
 			(task) => task.status === 'queued' || task.status === 'uploading',
 		);

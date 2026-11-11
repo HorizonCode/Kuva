@@ -1138,13 +1138,61 @@ function safeNextPath(value: unknown, upload: UploadRow): string {
 	}
 }
 
-function attachment(file: Bun.BunFile, upload: UploadRow): Response {
+function attachment(file: Bun.BunFile, upload: UploadRow, inline = false): Response {
 	return new Response(file, {
 		headers: {
 			'content-type': upload.mimeType || 'application/octet-stream',
 			'cache-control': 'public, max-age=31536000, immutable',
+			'accept-ranges': 'bytes',
 			'x-content-type-options': 'nosniff',
-			'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(upload.originalName)}`,
+			'content-disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(upload.originalName)}`,
+			vary: 'Accept, User-Agent',
+		},
+	});
+}
+
+function parseByteRange(
+	header: string | null,
+	size: number,
+): { start: number; end: number } | null | 'invalid' {
+	if (!header) return null;
+	const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+	if (!match) return 'invalid';
+	const [, rawStart, rawEnd] = match;
+	if (!rawStart && !rawEnd) return 'invalid';
+
+	let start: number;
+	let end: number;
+	if (!rawStart) {
+		const suffix = Number(rawEnd);
+		if (!Number.isSafeInteger(suffix) || suffix <= 0) return 'invalid';
+		start = Math.max(0, size - suffix);
+		end = size - 1;
+	} else {
+		start = Number(rawStart);
+		end = rawEnd ? Number(rawEnd) : size - 1;
+		if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return 'invalid';
+		if (start >= size || end < start) return 'invalid';
+		end = Math.min(end, size - 1);
+	}
+	return start > end ? 'invalid' : { start, end };
+}
+
+function partialFileResponse(
+	file: Bun.BunFile,
+	upload: UploadRow,
+	range: { start: number; end: number },
+): Response {
+	return new Response(file.slice(range.start, range.end + 1), {
+		status: 206,
+		headers: {
+			'content-type': upload.mimeType || 'application/octet-stream',
+			'content-length': String(range.end - range.start + 1),
+			'content-range': `bytes ${range.start}-${range.end}/${Number(upload.sizeBytes)}`,
+			'accept-ranges': 'bytes',
+			'cache-control': 'public, max-age=31536000, immutable',
+			'x-content-type-options': 'nosniff',
+			'content-disposition': `inline; filename*=UTF-8''${encodeURIComponent(upload.originalName)}`,
 			vary: 'Accept, User-Agent',
 		},
 	});
@@ -1321,6 +1369,7 @@ async function fileResponse(
 	upload: UploadRow,
 	key: Buffer | null,
 	deps: ImageRouteDeps,
+	request: Request,
 ): Promise<Response> {
 	if (isProtected(upload) && !key) {
 		return new Response('Password required', { status: 401 });
@@ -1348,8 +1397,27 @@ async function fileResponse(
 	}
 	const file = await readOriginalFile(upload.shortId, upload.extension);
 	if (!file) return new Response('Not found', { status: 404 });
-	if (!(await claimDownload(upload, deps))) return new Response('Not found', { status: 404 });
-	return attachment(file, upload);
+	const stream = new URL(request.url).searchParams.get('stream') === '1';
+	const range = parseByteRange(request.headers.get('range'), Number(upload.sizeBytes));
+	if (range === 'invalid') {
+		return new Response('Range not satisfiable', {
+			status: 416,
+			headers: {
+				'content-range': `bytes */${Number(upload.sizeBytes)}`,
+				'accept-ranges': 'bytes',
+			},
+		});
+	}
+	if (range) {
+		if (!stream && !(await claimDownload(upload, deps))) {
+			return new Response('Not found', { status: 404 });
+		}
+		return partialFileResponse(file, upload, range);
+	}
+	if (!stream && !(await claimDownload(upload, deps))) {
+		return new Response('Not found', { status: 404 });
+	}
+	return attachment(file, upload, stream);
 }
 
 function jsonResponse(
@@ -1701,7 +1769,7 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				if (!upload || upload.kind !== 'file') return new Response('Not found', { status: 404 });
 				const access = await resolveRawPasswordKey(upload, request, deps);
 				if ('error' in access) return access.error;
-				return fileResponse(upload, access.key, deps);
+				return fileResponse(upload, access.key, deps, request);
 			},
 			{
 				params: t.Object({ shortId: t.String() }),
@@ -1721,7 +1789,7 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 						? htmlResponse(unlockPage(upload))
 						: new Response('Password required', { status: 401 });
 				}
-				if (!html) return fileResponse(upload, key, deps);
+				if (!html) return fileResponse(upload, key, deps, request);
 				if (upload.status === 'processing') return htmlResponse(processingPage(upload), 202);
 				if (upload.deleteOnRead && isSocialCrawler(request)) {
 					return htmlResponse(oneTimePreviewPage(upload));

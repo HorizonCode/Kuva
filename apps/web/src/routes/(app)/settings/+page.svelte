@@ -37,7 +37,9 @@
 	import { Checkbox } from '$lib/components/ui/checkbox';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import PageHeader from '$lib/components/PageHeader.svelte';
+	import PasskeyPanel from '$lib/components/PasskeyPanel.svelte';
 	import Sheet from '$lib/components/Sheet.svelte';
+	import TwoFactorPanel from '$lib/components/TwoFactorPanel.svelte';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
 	import QuotaBar from '$lib/components/QuotaBar.svelte';
@@ -701,6 +703,12 @@
 					</form>
 				</div>
 			</div>
+		</div>
+		<div class="mt-4">
+			<PasskeyPanel />
+		</div>
+		<div class="mt-4">
+			<TwoFactorPanel />
 		</div>
 	{:else if activeTab === 'keys'}
 		<div

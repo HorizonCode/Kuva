@@ -127,6 +127,27 @@
       "when": 1794396826099,
       "tag": "0017_giant_kulan_gath",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1794404710200,
+      "tag": "0018_elite_onslaught",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1794405491342,
+      "tag": "0019_violet_eddie_brock",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1794406241408,
+      "tag": "0020_blue_james_howlett",
+      "breakpoints": true
     }
   ]
 }

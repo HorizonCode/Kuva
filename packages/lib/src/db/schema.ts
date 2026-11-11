@@ -1,11 +1,12 @@
 import {
 	DEFAULT_INSTANCE_SETTINGS,
 	DEFAULT_QUOTA_BYTES,
+	TRASH_RETENTION_DAYS,
 	uuidv7,
 	type ApiKeyScope,
 	type InstanceSettingsDTO,
 } from '@kuva/shared';
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import {
 	bigint,
 	boolean,
@@ -45,10 +46,113 @@ export const users = pgTable(
 		storageUsedBytes: bigint('storage_used_bytes', { mode: 'number' }).notNull().default(0),
 		disabled: boolean('disabled').notNull().default(false),
 		mustChangePassword: boolean('must_change_password').notNull().default(false),
+		twoFactorSecret: text('two_factor_secret'),
+		twoFactorEnabledAt: timestamp('two_factor_enabled_at', { withTimezone: true }),
+		twoFactorLastUsedCounter: integer('two_factor_last_used_counter'),
 		createdAt: createdAt(),
 		updatedAt: updatedAt(),
 	},
 	(table) => [index('users_created_at_idx').on(table.createdAt)],
+);
+
+export const twoFactorRecoveryCodes = pgTable(
+	'two_factor_recovery_codes',
+	{
+		id: id(),
+		userId: uuid('user_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		codeHash: text('code_hash').notNull(),
+		usedAt: timestamp('used_at', { withTimezone: true }),
+		createdAt: createdAt(),
+	},
+	(table) => [
+		uniqueIndex('two_factor_recovery_codes_hash_idx').on(table.codeHash),
+		index('two_factor_recovery_codes_user_idx').on(table.userId),
+	],
+);
+
+export const passkeys = pgTable(
+	'passkeys',
+	{
+		id: id(),
+		userId: uuid('user_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		credentialId: text('credential_id').notNull(),
+		publicKey: text('public_key').notNull(),
+		counter: bigint('counter', { mode: 'number' }).notNull().default(0),
+		transports: text('transports').array().notNull().default(sql`'{}'::text[]`),
+		deviceType: varchar('device_type', { length: 32 }).notNull().default('singleDevice'),
+		backedUp: boolean('backed_up').notNull().default(false),
+		name: varchar('name', { length: 64 }).notNull().default('Passkey'),
+		lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+		createdAt: createdAt(),
+	},
+	(table) => [
+		uniqueIndex('passkeys_credential_id_idx').on(table.credentialId),
+		index('passkeys_user_id_idx').on(table.userId),
+	],
+);
+
+export const passkeyChallenges = pgTable(
+	'passkey_challenges',
+	{
+		id: id(),
+		userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
+		flowHash: text('flow_hash').notNull(),
+		challenge: text('challenge').notNull(),
+		kind: varchar('kind', { length: 16 }).notNull(),
+		expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+		consumedAt: timestamp('consumed_at', { withTimezone: true }),
+		createdAt: createdAt(),
+	},
+	(table) => [
+		uniqueIndex('passkey_challenges_flow_idx').on(table.flowHash),
+		index('passkey_challenges_expiry_idx').on(table.expiresAt),
+		index('passkey_challenges_user_idx').on(table.userId),
+	],
+);
+
+export const twoFactorChallenges = pgTable(
+	'two_factor_challenges',
+	{
+		id: id(),
+		userId: uuid('user_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		tokenHash: text('token_hash').notNull(),
+		attempts: integer('attempts').notNull().default(0),
+		expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+		consumedAt: timestamp('consumed_at', { withTimezone: true }),
+		createdAt: createdAt(),
+	},
+	(table) => [
+		uniqueIndex('two_factor_challenges_token_idx').on(table.tokenHash),
+		index('two_factor_challenges_expiry_idx').on(table.expiresAt),
+		index('two_factor_challenges_user_idx').on(table.userId),
+	],
+);
+
+export const auditEvents = pgTable(
+	'audit_events',
+	{
+		id: id(),
+		actorUserId: uuid('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+		actorUsername: varchar('actor_username', { length: 64 }),
+		action: varchar('action', { length: 64 }).notNull(),
+		targetType: varchar('target_type', { length: 32 }),
+		targetId: varchar('target_id', { length: 128 }),
+		targetLabel: varchar('target_label', { length: 180 }),
+		ip: text('ip'),
+		metadata: jsonb('metadata').$type<Record<string, unknown> | null>(),
+		createdAt: createdAt(),
+	},
+	(table) => [
+		index('audit_events_created_at_idx').on(table.createdAt),
+		index('audit_events_action_idx').on(table.action),
+		index('audit_events_actor_idx').on(table.actorUserId),
+	],
 );
 
 export const sessions = pgTable(
@@ -118,6 +222,7 @@ export const uploads = pgTable(
 		views: bigint('views', { mode: 'number' }).notNull().default(0),
 		downloads: bigint('downloads', { mode: 'number' }).notNull().default(0),
 		maxDownloads: integer('max_downloads'),
+		tags: text('tags').array().notNull().default(sql`'{}'::text[]`),
 		previewDisabled: boolean('preview_disabled').notNull().default(false),
 		shareDisabled: boolean('share_disabled').notNull().default(false),
 		status: uploadStatus('status').notNull().default('processing'),
@@ -141,6 +246,33 @@ export const uploads = pgTable(
 		index('uploads_kind_idx').on(table.kind),
 		index('uploads_expires_at_idx').on(table.expiresAt),
 		index('uploads_user_deleted_idx').on(table.userId, table.deletedAt),
+		index('uploads_tags_idx').using('gin', table.tags),
+	],
+);
+
+/** Resumable browser uploads write chunks here before becoming an upload row. */
+export const uploadSessions = pgTable(
+	'upload_sessions',
+	{
+		id: id(),
+		userId: uuid('user_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		kind: varchar('kind', { length: 8 }).notNull(),
+		originalName: varchar('original_name', { length: 255 }).notNull(),
+		mimeType: varchar('mime_type', { length: 80 }).notNull(),
+		extension: varchar('extension', { length: 16 }).notNull(),
+		sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
+		offsetBytes: bigint('offset_bytes', { mode: 'number' }).notNull().default(0),
+		source: uploadSource('source').notNull().default('web'),
+		expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+		completedAt: timestamp('completed_at', { withTimezone: true }),
+		createdAt: createdAt(),
+		updatedAt: updatedAt(),
+	},
+	(table) => [
+		index('upload_sessions_user_idx').on(table.userId),
+		index('upload_sessions_expiry_idx').on(table.expiresAt),
 	],
 );
 
@@ -181,6 +313,7 @@ export const instanceSettings = pgTable('instance_settings', {
 		.default(DEFAULT_INSTANCE_SETTINGS.monoFont),
 	customMonoFont: jsonb('custom_mono_font').$type<InstanceSettingsDTO['customMonoFont']>(),
 	logo: text('logo'),
+		trashRetentionDays: integer('trash_retention_days').notNull().default(TRASH_RETENTION_DAYS),
 	// Null falls back to BASE_URL so existing deployments keep working.
 	publicUrl: text('public_url'),
 	updatedAt: updatedAt(),
@@ -197,7 +330,13 @@ export const instancePages = pgTable('instance_pages', {
 export const usersRelations = relations(users, ({ many }) => ({
 	sessions: many(sessions),
 	apiKeys: many(apiKeys),
+	passkeys: many(passkeys),
 	uploads: many(uploads),
+	uploadSessions: many(uploadSessions),
+}));
+
+export const passkeysRelations = relations(passkeys, ({ one }) => ({
+	user: one(users, { fields: [passkeys.userId], references: [users.id] }),
 }));
 
 export const sessionsRelations = relations(sessions, ({ one }) => ({
@@ -214,10 +353,15 @@ export const uploadsRelations = relations(uploads, ({ one }) => ({
 
 export type UserRow = typeof users.$inferSelect;
 export type NewUserRow = typeof users.$inferInsert;
+export type TwoFactorRecoveryCodeRow = typeof twoFactorRecoveryCodes.$inferSelect;
+export type TwoFactorChallengeRow = typeof twoFactorChallenges.$inferSelect;
+export type PasskeyRow = typeof passkeys.$inferSelect;
+export type AuditEventRow = typeof auditEvents.$inferSelect;
 export type SessionRow = typeof sessions.$inferSelect;
 export type ApiKeyRow = typeof apiKeys.$inferSelect;
 export type UploadRow = typeof uploads.$inferSelect;
 export type NewUploadRow = typeof uploads.$inferInsert;
+export type UploadSessionRow = typeof uploadSessions.$inferSelect;
 export type InstanceSettingsRow = typeof instanceSettings.$inferSelect;
 export type NewInstanceSettingsRow = typeof instanceSettings.$inferInsert;
 export type InstancePageRow = typeof instancePages.$inferSelect;

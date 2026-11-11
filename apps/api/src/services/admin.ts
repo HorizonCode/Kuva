@@ -1,9 +1,11 @@
-import type { AdminActivityDTO, AdminSystemDTO, AdminUserDTO } from '@kuva/shared';
+import type { AdminActivityDTO, AdminSystemDTO, AdminUserDTO, UploadKind } from '@kuva/shared';
 import { UPLOAD_KINDS, UPLOAD_SOURCES, UPLOAD_STATUSES } from '@kuva/shared';
-import { desc, eq, isNull, sql } from 'drizzle-orm';
-import { db } from '@kuva/lib';
+import { and, desc, eq, ilike, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { config, db } from '@kuva/lib';
 import { uploads, users } from '@kuva/lib';
 import { toAdminActivityDTO, toAdminUserDTO } from '../lib/dto';
+import { inspectUploadDisk } from './storage-health';
+import type { SmartHealthMonitor } from './smart-health';
 
 export type AdminSystemSnapshot = Omit<
 	AdminSystemDTO,
@@ -44,9 +46,31 @@ export async function getAdminUser(userId: string): Promise<AdminUserDTO | null>
 	return row ? toAdminUserDTO(row.user, Number(row.uploadCount), row.lastUploadAt ?? null) : null;
 }
 
+export interface AdminActivityOptions {
+	limit?: number;
+	offset?: number;
+	search?: string;
+	kind?: UploadKind;
+}
+
 export async function listAdminActivity(
-	limit = 50,
+	options: AdminActivityOptions = {},
 ): Promise<{ uploads: AdminActivityDTO[]; total: number }> {
+	const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), 100);
+	const offset = Math.max(Math.trunc(options.offset ?? 0), 0);
+	const search = options.search?.trim();
+	const conditions: SQL[] = [isNull(uploads.deletedAt)];
+	if (options.kind) conditions.push(eq(uploads.kind, options.kind));
+	if (search) {
+		const condition = or(
+			ilike(uploads.name, `%${search}%`),
+			ilike(uploads.originalName, `%${search}%`),
+			ilike(uploads.shortId, `%${search}%`),
+			ilike(users.username, `%${search}%`),
+		);
+		if (condition) conditions.push(condition);
+	}
+	const where = and(...conditions);
 	const [rows, totals] = await Promise.all([
 		db
 			.select({
@@ -66,13 +90,15 @@ export async function listAdminActivity(
 			})
 			.from(uploads)
 			.innerJoin(users, eq(uploads.userId, users.id))
-			.where(isNull(uploads.deletedAt))
+			.where(where)
 			.orderBy(desc(uploads.createdAt))
-			.limit(limit),
+			.limit(limit)
+			.offset(offset),
 		db
 			.select({ total: sql<number>`count(*)::int` })
 			.from(uploads)
-			.where(isNull(uploads.deletedAt)),
+			.innerJoin(users, eq(uploads.userId, users.id))
+			.where(where),
 	]);
 
 	return {
@@ -81,8 +107,10 @@ export async function listAdminActivity(
 	};
 }
 
-export async function collectAdminSystemSnapshot(): Promise<AdminSystemSnapshot> {
-	const [kindRows, statusRows, sourceRows, totals] = await Promise.all([
+export async function collectAdminSystemSnapshot(
+	smartMonitor: Pick<SmartHealthMonitor, 'get'>,
+): Promise<AdminSystemSnapshot> {
+	const [kindRows, statusRows, sourceRows, totals, disk, smartHealth] = await Promise.all([
 		db
 			.select({
 				kind: uploads.kind,
@@ -112,6 +140,8 @@ export async function collectAdminSystemSnapshot(): Promise<AdminSystemSnapshot>
 				expiringUploads: sql<number>`count(*) filter (where ${uploads.expiresAt} is not null and ${uploads.expiresAt} > now())::int`,
 			})
 			.from(uploads),
+		inspectUploadDisk(),
+		smartMonitor.get(),
 	]);
 
 	const kinds = new Map(kindRows.map((row) => [row.kind, row]));
@@ -136,5 +166,8 @@ export async function collectAdminSystemSnapshot(): Promise<AdminSystemSnapshot>
 		totalViews: Number(totals[0]?.totalViews ?? 0),
 		protectedUploads: Number(totals[0]?.protectedUploads ?? 0),
 		expiringUploads: Number(totals[0]?.expiringUploads ?? 0),
+		disk,
+		lowSpaceThresholdPercent: config.storageLowSpacePercent,
+		smart: smartHealth,
 	};
 }

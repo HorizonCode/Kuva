@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { Archive, FileText, Folder, Lock } from '@lucide/svelte';
+	import { Archive, FileText, Folder, Lock, Music, Play } from '@lucide/svelte';
 	import { formatBytes, type ArchivePreviewDTO, type UploadDTO } from '@kuva/shared';
 	import DocViewer from '@kuva/doc-viewer/DocViewer.svelte';
 	import { PUBLIC_DOC_VIEWER_COLORS } from '@kuva/doc-viewer';
@@ -49,7 +49,15 @@
 
 	$effect(() => {
 		const kind = previewKind;
-		if (!visible || kind === null || kind === 'document') return;
+		if (
+			!visible ||
+			kind === null ||
+			kind === 'document' ||
+			kind === 'video' ||
+			kind === 'audio'
+		) {
+			return;
+		}
 
 		let cancelled = false;
 		const controller = new AbortController();
@@ -176,6 +184,36 @@
 					</li>
 				{/each}
 			</ul>
+		</div>
+	{:else if previewKind === 'video' && visible}
+		<div class="bg-crust relative size-full overflow-hidden">
+			<video
+				src={`${rawSrc}?stream=1`}
+				preload="metadata"
+				muted
+				playsinline
+				class="size-full object-cover opacity-80"
+				aria-hidden="true"
+				tabindex="-1"
+			></video>
+			<span
+				class="bg-crust/70 absolute top-1/2 left-1/2 grid size-11 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-white/20 text-white shadow-lg backdrop-blur-sm"
+			>
+				<Play class="ml-0.5 size-4" fill="currentColor" aria-hidden="true" />
+			</span>
+		</div>
+	{:else if previewKind === 'audio'}
+		<div class="bg-mantle grid size-full place-items-center">
+			<div class="text-center">
+				<span
+					class="border-lavender/20 bg-lavender/10 text-lavender mx-auto grid size-12 place-items-center rounded-2xl border"
+				>
+					<Music class="size-5" aria-hidden="true" />
+				</span>
+				<span class="text-subtext0 mt-2 block font-mono text-[9px] uppercase">
+					{upload.extension}
+				</span>
+			</div>
 		</div>
 	{:else if upload.passwordProtected}
 		<div class="bg-surface0/25 grid size-full place-items-center">

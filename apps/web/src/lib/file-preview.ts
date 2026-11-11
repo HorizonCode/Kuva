@@ -1,7 +1,8 @@
 import type { UploadDTO } from '@kuva/shared';
 import { isDocumentViewable } from '@kuva/doc-viewer';
 
-export type GalleryFilePreviewKind = 'document' | 'text' | 'archive';
+export type GalleryFilePreviewKind = 'document' | 'text' | 'archive' | 'video' | 'audio';
+export type FileMediaKind = 'video' | 'audio';
 
 export const TEXT_FILE_PREVIEW_MAX_BYTES = 512 * 1024;
 export const ARCHIVE_FILE_PREVIEW_MAX_BYTES = 64 * 1024 * 1024;
@@ -52,6 +53,24 @@ const ARCHIVE_MIME_TYPES = new Set([
 	'application/gzip',
 ]);
 
+const VIDEO_EXTENSIONS = new Set(['mp4', 'm4v', 'webm', 'ogv', 'mov']);
+const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'm4a', 'aac', 'flac', 'oga', 'ogg', 'opus']);
+
+/** Detects media that native browser controls can preview inline. */
+export function fileMediaKind(input: {
+	mimeType: string;
+	extension: string;
+	originalName: string;
+}): FileMediaKind | null {
+	const mimeType = input.mimeType.split(';')[0]?.trim().toLowerCase() ?? '';
+	if (mimeType.startsWith('video/')) return 'video';
+	if (mimeType.startsWith('audio/')) return 'audio';
+	const extension = fileExtension(input);
+	if (VIDEO_EXTENSIONS.has(extension)) return 'video';
+	if (AUDIO_EXTENSIONS.has(extension)) return 'audio';
+	return null;
+}
+
 function isTextMimeType(mimeType: string): boolean {
 	return (
 		mimeType.startsWith('text/') ||
@@ -74,7 +93,7 @@ function isTextMimeType(mimeType: string): boolean {
 	);
 }
 
-function fileExtension(upload: UploadDTO): string {
+function fileExtension(upload: Pick<UploadDTO, 'extension' | 'originalName'>): string {
 	const stored = upload.extension.trim().toLowerCase();
 	if (stored) return stored;
 	const name = upload.originalName.trim().toLowerCase().split(/[\\/]/).pop() ?? '';
@@ -101,6 +120,8 @@ export function galleryFilePreviewKind(upload: UploadDTO): GalleryFilePreviewKin
 	const basename = name.split(/[\\/]/).pop() ?? name;
 	const extension = fileExtension(upload);
 	const mimeType = upload.mimeType.split(';')[0]?.trim().toLowerCase() ?? '';
+	const media = fileMediaKind(upload);
+	if (media) return media;
 
 	if (
 		ARCHIVE_FILE_EXTENSIONS.has(extension) ||

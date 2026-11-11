@@ -29,6 +29,7 @@
 	let newPassword = $state('');
 	let currentPassword = $state('');
 	let removePassword = $state(false);
+	let tags = $state('');
 	let saving = $state(false);
 	let error = $state('');
 
@@ -82,6 +83,7 @@
 		newPassword = '';
 		currentPassword = '';
 		removePassword = false;
+		tags = target.tags.join(', ');
 		error = '';
 	});
 
@@ -123,6 +125,10 @@
 					? { sharePassword: newPassword }
 					: {}),
 			...(needsCurrentPassword ? { currentSharePassword: currentPassword } : {}),
+			tags: tags
+				.split(',')
+				.map((tag) => tag.trim())
+				.filter(Boolean),
 		});
 		saving = false;
 		if ('error' in result) {
@@ -199,6 +205,12 @@
 								Open as download or redirect
 							</Label>
 						</div>
+					</section>
+
+					<section class="border-border/70 bg-muted/25 rounded-[var(--radius-2xl)] border p-4 md:col-span-2">
+						<p class="text-foreground text-[12px] font-semibold">Tags</p>
+						<p class="text-muted-foreground mt-1.5 text-[10px] leading-4">Comma-separated tags, up to 12. Tags make filtering the gallery easier.</p>
+						<Input class="mt-3" bind:value={tags} placeholder="design, screenshots, work" maxlength={300} />
 					</section>
 
 					<section class="border-border/70 bg-muted/25 rounded-[var(--radius-2xl)] border p-4">

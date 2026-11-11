@@ -6,6 +6,7 @@ import {
 	ApiKeyDTOSchema,
 	InvitationDTOSchema,
 	QuotaDTOSchema,
+	StorageSmartHealthSchema,
 	SystemStatsSchema,
 	UploadDTOSchema,
 } from './types.ts';
@@ -59,6 +60,7 @@ export const REALTIME_EVENT_SCHEMAS = {
 	'invitation.created': envelope('invitation.created', invitationPayload),
 	'invitation.revoked': envelope('invitation.revoked', invitationPayload),
 	'system.stats': envelope('system.stats', Type.Object({ stats: SystemStatsSchema })),
+	'system.smart': envelope('system.smart', Type.Object({ smart: StorageSmartHealthSchema })),
 } as const;
 
 export const RealtimeEventSchema = Type.Union([
@@ -80,6 +82,7 @@ export const RealtimeEventSchema = Type.Union([
 	REALTIME_EVENT_SCHEMAS['invitation.created'],
 	REALTIME_EVENT_SCHEMAS['invitation.revoked'],
 	REALTIME_EVENT_SCHEMAS['system.stats'],
+	REALTIME_EVENT_SCHEMAS['system.smart'],
 ]);
 
 export type RealtimeEvent = Static<typeof RealtimeEventSchema>;

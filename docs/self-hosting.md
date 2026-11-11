@@ -186,6 +186,9 @@ All variables are documented in [`.env.example`](../.env.example). The important
 | `DRAGONFLY_PORT` / `TEST_REDIS_URL`           | `6379` / DB `15`           | Dev container port and the isolated Redis database used by tests.                                           |
 | `SESSION_SECRET`                              | —                          | Signs session/key hashes. Required in production; use `openssl rand -base64 48`.                            |
 | `STORAGE_PATH`                                | `./data/uploads`           | Original and thumbnail directory. Compose overrides to `/data/uploads`.                                     |
+| `STORAGE_LOW_SPACE_PERCENT`                   | `90`                       | Admin warning threshold for uploads-volume usage. Must be between 1 and 100.                                |
+| `SMART_DEVICE`                                | empty                      | Optional uploads block device for SMART checks; empty resolves it from `STORAGE_PATH`.                      |
+| `SMART_CHECK_INTERVAL_MS`                     | `900000`                   | Background SMART check interval. A failing result raises an admin warning (minimum 60000).                  |
 | `UPLOADS_HOST_PATH`                           | empty                      | Docker-only host directory bind-mounted at `/data/uploads`; empty uses the `kuva-uploads` named volume.     |
 | `MAX_FILE_SIZE`                               | `26214400` (25 MiB)        | Per-file upload limit. Keep proxy body limits at least as large.                                            |
 | `ALLOWED_TYPES`                               | PNG, JPEG, GIF, WebP, AVIF | MIME allowlist; magic bytes are independently verified.                                                     |
@@ -201,6 +204,8 @@ All variables are documented in [`.env.example`](../.env.example). The important
 | `NOTIFY_CHANNEL`                              | `kuva_events`              | PostgreSQL channel for cross-instance realtime.                                                             |
 
 `NODE_ENV=production` makes `SESSION_SECRET` mandatory and prevents the development fallback. Cookies become `Secure` when the effective public origin uses `https://`.
+
+At startup the API logs a SMART preflight result. It checks whether `smartctl` is available (with `diskutil` as the macOS fallback) and whether the uploads block device is a readable block device. A failed check is logged as a warning and does not prevent the API from starting; scheduled SMART checks report `unavailable` until the host is configured.
 
 ### First-run and users
 

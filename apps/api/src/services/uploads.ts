@@ -1,4 +1,6 @@
 import {
+	MAX_TAGS_PER_UPLOAD,
+	MAX_TAG_LENGTH,
 	MAX_UPLOAD_PAGE_SIZE,
 	MAX_DOWNLOAD_LIMIT,
 	SHORT_ID_ALPHABET,
@@ -109,6 +111,34 @@ export interface UpdateShareInput {
 	sharePassword?: string | null;
 	currentSharePassword?: string;
 	maxDownloads?: number | null;
+	tags?: string[];
+}
+
+export function normalizeTags(input: string[]): string[] {
+	const tags: string[] = [];
+	const seen = new Set<string>();
+	for (const value of input) {
+		const tag = value.trim().replace(/\s+/g, ' ').toLowerCase();
+		if (!tag) continue;
+		if (tag.length > MAX_TAG_LENGTH) {
+			throw new ApiError(
+				422,
+				`Tags cannot be longer than ${MAX_TAG_LENGTH} characters.`,
+				'validation_error',
+			);
+		}
+		if (seen.has(tag)) continue;
+		seen.add(tag);
+		tags.push(tag);
+	}
+	if (tags.length > MAX_TAGS_PER_UPLOAD) {
+		throw new ApiError(
+			422,
+			`An upload can have at most ${MAX_TAGS_PER_UPLOAD} tags.`,
+			'validation_error',
+		);
+	}
+	return tags;
 }
 
 export interface DeleteActor {
@@ -543,7 +573,8 @@ export async function saveLinkUpload(
 
 export interface ListUploadsOptions {
 	search?: string;
-	kind?: UploadKind;
+	kind?: UploadKind | 'files';
+	tag?: string;
 	limit?: number;
 	offset?: number;
 	trash?: boolean;
@@ -566,27 +597,64 @@ export async function listUploads(
 	const conditions = [eq(uploads.userId, userId)];
 	conditions.push(options.trash ? isNotNull(uploads.deletedAt) : isNull(uploads.deletedAt));
 	if (searchCondition) conditions.push(searchCondition);
-	if (options.kind) conditions.push(eq(uploads.kind, options.kind));
+	const tag = options.tag?.trim().toLowerCase();
+	if (tag) conditions.push(sql`${uploads.tags} @> ARRAY[${tag}]::text[]`);
 	const where = and(...conditions);
+	const kindCondition =
+		options.kind === 'files'
+			? inArray(uploads.kind, ['file', 'text'])
+			: options.kind
+				? eq(uploads.kind, options.kind)
+				: undefined;
+	const whereWithKind = kindCondition ? and(where, kindCondition) : where;
 
-	const [rows, countRow] = await Promise.all([
+	const [rows, countRow, kindRows] = await Promise.all([
 		db
 			.select()
 			.from(uploads)
-			.where(where)
+			.where(whereWithKind)
 			.orderBy(options.trash ? desc(uploads.deletedAt) : desc(uploads.createdAt))
 			.limit(limit)
 			.offset(offset),
 		db
 			.select({ count: sql<number>`count(*)::int` })
 			.from(uploads)
-			.where(where),
+			.where(whereWithKind),
+		db
+			.select({ kind: uploads.kind, count: sql<number>`count(*)::int` })
+			.from(uploads)
+			.where(where)
+			.groupBy(uploads.kind),
 	]);
+
+	const counts = { all: 0, image: 0, files: 0, link: 0 };
+	for (const row of kindRows) {
+		const amount = Number(row.count);
+		counts.all += amount;
+		if (row.kind === 'file' || row.kind === 'text') counts.files += amount;
+		else if (row.kind === 'image') counts.image += amount;
+		else counts.link += amount;
+	}
 
 	return {
 		uploads: rows.map((row) => toUploadDTO(row, config.baseUrl)),
 		total: Number(countRow[0]?.count ?? 0),
+		counts,
 	};
+}
+
+export async function listUploadTags(userId: string): Promise<string[]> {
+	const rows = await db
+		.select({ tags: uploads.tags })
+		.from(uploads)
+		.where(and(eq(uploads.userId, userId), isNull(uploads.deletedAt)));
+	const counts = new Map<string, number>();
+	for (const row of rows) {
+		for (const tag of row.tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+	}
+	return [...counts.entries()]
+		.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+		.map(([tag]) => tag);
 }
 
 export async function findUploadById(id: string): Promise<UploadRow | null> {
@@ -885,7 +953,8 @@ export async function updateUpload(
 		input.previewDisabled === undefined &&
 		input.expiresAt === undefined &&
 		input.sharePassword === undefined &&
-		input.maxDownloads === undefined
+		input.maxDownloads === undefined &&
+		input.tags === undefined
 	) {
 		throw new ApiError(422, 'No changes were provided.', 'validation_error');
 	}
@@ -904,6 +973,7 @@ export async function updateUpload(
 		targetUrl?: string | null;
 		thumbWidth?: number | null;
 		thumbHeight?: number | null;
+		tags?: string[];
 	} = { updatedAt: new Date() };
 	let rewrittenOriginal: { extension: string; bytes: Uint8Array } | null = null;
 	let rewroteThumbnail = false;
@@ -916,6 +986,7 @@ export async function updateUpload(
 		updates.name = cleanName;
 	}
 	if (input.shareDisabled !== undefined) updates.shareDisabled = input.shareDisabled;
+	if (input.tags !== undefined) updates.tags = normalizeTags(input.tags);
 	if (input.previewDisabled !== undefined) updates.previewDisabled = input.previewDisabled;
 	if (input.expiresAt !== undefined) {
 		if (input.expiresAt && input.expiresAt.getTime() <= Date.now()) {

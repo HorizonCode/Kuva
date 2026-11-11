@@ -1,9 +1,10 @@
 <script lang="ts">
-	import { Eye, RefreshCw, Upload } from '@lucide/svelte';
+	import { Eye, RefreshCw, Search, Upload } from '@lucide/svelte';
 	import type { UploadKind } from '@kuva/shared';
 	import { UPLOAD_KINDS, UPLOAD_SOURCE_LABELS, formatBytes, relativeTime } from '@kuva/shared';
 	import { uploadKindMeta, uploadStatusMeta } from '$lib/admin-meta';
 	import Button from '$lib/components/Button.svelte';
+	import { Input } from '$lib/components/ui/input';
 	import { admin } from '$lib/realtime/admin.svelte';
 	import { cn } from '$lib/utils';
 
@@ -15,9 +16,7 @@
 		{ id: 'all', label: 'All' },
 		...UPLOAD_KINDS.map((kind) => ({ id: kind, label: uploadKindMeta[kind].label })),
 	];
-	const filtered = $derived(
-		filter === 'all' ? admin.activity : admin.activity.filter((upload) => upload.kind === filter),
-	);
+	const filtered = $derived(admin.activity);
 	const currentLabel = $derived(
 		filter === 'all' ? 'uploads' : uploadKindMeta[filter].label.toLowerCase(),
 	);
@@ -54,16 +53,29 @@
 					class="segment"
 					data-active={filter === item.id}
 					aria-pressed={filter === item.id}
-					onclick={() => (filter = item.id)}
+					onclick={() => {
+						filter = item.id;
+						void admin.setActivityKind(item.id);
+					}}
 				>
 					{item.label}
 				</button>
 			{/each}
 		</div>
-		<p class="text-overlay0 text-[10px] tabular-nums">
-			{filtered.length}
-			{currentLabel}
+		<p class="text-overlay0 text-[10px] tabular-nums">					{admin.activityTotal}
+					{currentLabel}
 		</p>
+	</div>
+
+	<div class="relative mt-3 max-w-xs">
+		<Search class="text-overlay0 pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2" aria-hidden="true" />
+		<Input
+			class="h-9 pl-9 text-[11px]"
+			placeholder="Search uploads or owners…"
+			aria-label="Search admin activity"
+			bind:value={admin.activitySearch}
+			onkeydown={(event) => event.key === 'Enter' && void admin.setActivitySearch(admin.activitySearch)}
+		/>
 	</div>
 
 	<div class="card mt-3 overflow-hidden">
@@ -185,10 +197,16 @@
 		{/if}
 	</div>
 
+	{#if admin.activityHasMore}
+		<div class="mt-3 flex justify-center">
+			<Button variant="secondary" size="sm" loading={admin.activityLoading} onclick={() => void admin.loadMoreActivity()}>Load more</Button>
+		</div>
+	{/if}
+
 	<div class="text-overlay0 mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-[10px]">
 		<span class="flex items-center gap-1.5">
 			<Upload class="size-3" aria-hidden="true" />
-			Newest first · showing up to 50 uploads
+			Newest first · {admin.activity.length} of {admin.activityTotal} uploads loaded
 		</span>
 		<span>Refresh for the latest cross-account activity</span>
 	</div>

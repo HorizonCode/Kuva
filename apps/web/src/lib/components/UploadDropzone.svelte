@@ -43,7 +43,7 @@
 			: {
 					title: 'Drop files here',
 					active: 'Drop to host',
-					hint: 'or click to browse · any file type · shared as a download link',
+					hint: 'or click to browse · any file type · large files resume automatically',
 					accept: undefined,
 					aria: 'Choose files to upload',
 					browse: 'Choose files',

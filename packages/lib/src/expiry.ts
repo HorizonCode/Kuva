@@ -1,10 +1,17 @@
-import { TRASH_RETENTION_DAYS, createEvent } from '@kuva/shared';
-import { and, eq, inArray, isNotNull, lte, sql } from 'drizzle-orm';
+import { AUDIT_RETENTION_DAYS, TRASH_RETENTION_DAYS, createEvent } from '@kuva/shared';
+import { and, eq, inArray, isNotNull, lt, lte, sql } from 'drizzle-orm';
 import { db } from './db/client';
-import { uploads, users, type UploadRow } from './db/schema';
+import {
+	auditEvents,
+	instanceSettings,
+	uploadSessions,
+	uploads,
+	users,
+	type UploadRow,
+} from './db/schema';
 import { publishQuota } from './quota';
 import type { RealtimeHub } from './realtime/hub';
-import { removeUploadFiles } from './storage';
+import { removeUploadFiles, removeUploadSessionFile } from './storage';
 
 export interface ExpirySweepOptions {
 	now?: Date;
@@ -22,6 +29,35 @@ export interface TrashSweepOptions extends ExpirySweepOptions {
 
 const DEFAULT_BATCH_SIZE = 100;
 const MAX_BATCH_SIZE = 1_000;
+
+/** Reads the owner's retention policy, falling back to the shipped default. */
+export async function getTrashRetentionDays(): Promise<number> {
+	const [row] = await db
+		.select({ days: instanceSettings.trashRetentionDays })
+		.from(instanceSettings)
+		.where(eq(instanceSettings.id, 1))
+		.limit(1);
+	return Math.max(0, Number(row?.days ?? TRASH_RETENTION_DAYS));
+}
+
+/** Removes audit history beyond the configured retention window. */
+export async function sweepAuditEvents(options: { now?: Date; retentionDays?: number } = {}): Promise<number> {
+	const days = Math.max(1, Math.trunc(options.retentionDays ?? AUDIT_RETENTION_DAYS));
+	const cutoff = new Date((options.now ?? new Date()).getTime() - days * 86_400_000);
+	const deleted = await db.delete(auditEvents).where(lt(auditEvents.createdAt, cutoff)).returning({ id: auditEvents.id });
+	return deleted.length;
+}
+
+/** Removes abandoned resumable uploads and their temporary chunk files. */
+export async function sweepExpiredUploadSessions(options: ExpirySweepOptions = {}): Promise<number> {
+	const now = options.now ?? new Date();
+	const rows = await db
+		.delete(uploadSessions)
+		.where(lte(uploadSessions.expiresAt, now))
+		.returning({ id: uploadSessions.id });
+	for (const row of rows) await removeUploadSessionFile(row.id);
+	return rows.length;
+}
 
 /**
  * Deletes one batch of expired, ready uploads and frees their quota.

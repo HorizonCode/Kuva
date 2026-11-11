@@ -13,6 +13,7 @@ import {
 	saveInstanceSettings,
 } from '../services/instance';
 import { importFontsource, previewFontsource, searchFontsource } from '../services/fontsource';
+import { recordAudit } from '../services/audit';
 
 const FONT_VERSION_RE = new RegExp(INSTANCE_FONT_VERSION_PATTERN);
 
@@ -117,13 +118,20 @@ export function createInstanceRoutes() {
 		})
 		.patch(
 			'/api/admin/instance',
-			async ({ body }) => {
+			async ({ body, user: actor }) => {
 				const current = await getInstanceSettings();
 				const saved = await saveInstanceSettings(
 					normalizeInstanceSettings({ ...current, ...body }),
 				);
 				// Apply after saving so validation failures cannot change the live origin.
 				if (saved.publicUrl || current.publicUrl) applyPublicUrl(saved.publicUrl);
+				await recordAudit({
+					actor,
+					action: 'instance.updated',
+					targetType: 'instance',
+					targetLabel: saved.name,
+					metadata: { fields: Object.keys(body) },
+				});
 				return saved;
 			},
 			{

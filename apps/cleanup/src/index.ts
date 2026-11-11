@@ -2,9 +2,12 @@ import {
 	closeDatabase,
 	config,
 	ensureStorage,
+	getTrashRetentionDays,
 	NotifyBridge,
 	RealtimeHub,
+	sweepAuditEvents,
 	sweepExpiredUploads,
+	sweepExpiredUploadSessions,
 	sweepTrashedUploads,
 } from '@kuva/lib';
 
@@ -39,18 +42,23 @@ async function runCycle(): Promise<void> {
 			bytesFreed += result.bytesFreed;
 			if (result.deleted < config.expiredCleanupBatchSize) break;
 		}
-		for (let batch = 0; batch < 10; batch += 1) {
-			const result = await sweepTrashedUploads(
-				{ hub },
-				{ batchSize: config.expiredCleanupBatchSize },
-			);
-			trashed += result.deleted;
-			bytesFreed += result.bytesFreed;
-			if (result.deleted < config.expiredCleanupBatchSize) break;
+		const retentionDays = await getTrashRetentionDays();
+		if (retentionDays > 0) {
+			for (let batch = 0; batch < 10; batch += 1) {
+				const result = await sweepTrashedUploads(
+					{ hub },
+					{ batchSize: config.expiredCleanupBatchSize, retentionDays },
+				);
+				trashed += result.deleted;
+				bytesFreed += result.bytesFreed;
+				if (result.deleted < config.expiredCleanupBatchSize) break;
+			}
 		}
-		if (deleted > 0 || trashed > 0) {
+		await sweepAuditEvents();
+		const sessions = await sweepExpiredUploadSessions();
+		if (deleted > 0 || trashed > 0 || sessions > 0) {
 			console.log(
-				`[kuva-cleanup] removed ${deleted} expired and ${trashed} trashed upload(s), freed ${bytesFreed} bytes`,
+				`[kuva-cleanup] removed ${deleted} expired and ${trashed} trashed upload(s), ${sessions} abandoned upload session(s), freed ${bytesFreed} bytes`,
 			);
 		}
 	} catch (error) {

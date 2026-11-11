@@ -1,5 +1,6 @@
 import { cors } from '@elysiajs/cors';
 import { swagger, type ElysiaSwaggerConfig } from '@elysiajs/swagger';
+import { createEvent } from '@kuva/shared';
 import { sql } from 'drizzle-orm';
 import { Elysia } from 'elysia';
 import { db } from '@kuva/lib';
@@ -17,6 +18,7 @@ import { createInstanceRoutes } from './routes/instance';
 import { createKeyRoutes } from './routes/keys';
 import { createSyncRoute } from './routes/sync';
 import { createUploadRoutes } from './routes/uploads';
+import { SmartHealthMonitor } from './services/smart-health';
 import { SystemStatsBroadcaster } from './services/stats';
 import { ViewCounter } from './services/views';
 
@@ -37,6 +39,11 @@ export function createApp() {
 	hub.onConnectionsChanged(() => stats.publishSoon());
 	const views = new ViewCounter(hub);
 	const limiter = new RateLimiter();
+	const smart = new SmartHealthMonitor(config.smartCheckIntervalMs, undefined, (health) => {
+		void hub
+			.publishToAdmins(createEvent('system.smart', { smart: health }))
+			.catch((error: unknown) => console.error('[kuva] failed to publish SMART health', error));
+	});
 	const deps = { hub, stats, limiter };
 
 	const app = new Elysia({
@@ -61,9 +68,17 @@ export function createApp() {
 					'X-Kuva-Source',
 					'X-Kuva-Share-Password',
 					'X-Kuva-Delete-On-Read',
+					'X-Kuva-No-Preview',
 					'X-Kuva-Expires-At',
+					'X-Kuva-Max-Downloads',
+					'Upload-Offset',
 				],
-				exposeHeaders: ['Content-Disposition', 'Retry-After'],
+				exposeHeaders: [
+					'Content-Disposition',
+					'Content-Range',
+					'Accept-Ranges',
+					'Retry-After',
+				],
 			}),
 		)
 		.use(
@@ -124,7 +139,7 @@ export function createApp() {
 		.use(createInstanceRoutes())
 		.use(createKeyRoutes({ hub }))
 		.use(createUploadRoutes(deps))
-		.use(createAdminRoutes({ hub, stats }))
+		.use(createAdminRoutes({ hub, stats, smart }))
 		.use(createSyncRoute({ hub }))
 		.use(createImageRoutes({ views, ...deps }))
 		.use(createRealtimeRoutes({ hub, stats }))
@@ -163,7 +178,7 @@ export function createApp() {
 			};
 		});
 
-	return { app, hub, bridge, stats, views, limiter };
+	return { app, hub, bridge, stats, views, limiter, smart };
 }
 
 export type KuvaRuntime = ReturnType<typeof createApp>;

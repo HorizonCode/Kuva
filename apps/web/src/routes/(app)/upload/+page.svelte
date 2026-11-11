@@ -216,7 +216,7 @@
 
 	function modeFormatHint(): string {
 		if (mode === 'image') return 'PNG, JPEG, GIF, WebP, AVIF';
-		if (mode === 'file') return 'Any file type · 25 MiB max';
+		if (mode === 'file') return 'Any file type · 25 MiB max · large files resume automatically';
 		if (mode === 'text') return 'Plain text or code · 1 MiB max';
 		return previewDisabled
 			? 'Share link redirects straight to the destination'

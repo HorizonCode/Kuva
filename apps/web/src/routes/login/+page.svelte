@@ -6,10 +6,11 @@
 		CaptchaVisualChallenge,
 	} from '@kuva/captcha';
 	import CaptchaBox from '@kuva/captcha/CaptchaBox.svelte';
+	import type { TwoFactorChallenge } from '@kuva/shared';
 	import { onMount, tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { Eye, EyeOff, FileText, Radio, ShieldCheck } from '@lucide/svelte';
+	import { Eye, EyeOff, FileText, Fingerprint, Radio, ShieldCheck } from '@lucide/svelte';
 	import { auth } from '$lib/auth.svelte';
 	import { solveCaptcha } from '$lib/captcha';
 	import Button from '$lib/components/Button.svelte';
@@ -31,6 +32,10 @@
 	let captchaProof = $state<CaptchaProof | null>(null);
 	let captchaVisual = $state<CaptchaVisualChallenge | null>(null);
 	let visualResolver: ((answer: CaptchaVisualAnswer | null) => void) | null = null;
+	let challenge = $state<TwoFactorChallenge | null>(null);
+	let code = $state('');
+	let passkeyLoading = $state(false);
+	let passkeySupported = $state(false);
 
 	function nextPath(): string {
 		const raw = page.url.searchParams.get('next');
@@ -106,6 +111,8 @@
 				await goto('/setup', { replaceState: true });
 				return;
 			}
+			passkeySupported =
+				window.isSecureContext && typeof window.PublicKeyCredential !== 'undefined';
 			checking = false;
 		})();
 	});
@@ -118,13 +125,59 @@
 		try {
 			const captcha = captchaProof ?? (await runCaptcha());
 			if (!captcha) return;
-			await auth.login(username.trim(), password, captcha);
+			const result = await auth.login(username.trim(), password, captcha);
+			if ('twoFactorRequired' in result) {
+				challenge = result;
+				password = '';
+				captchaProof = null;
+				captchaStatus = 'idle';
+				return;
+			}
 			await goto(auth.user?.mustChangePassword ? '/change-password' : nextPath(), {
 				replaceState: true,
 			});
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : 'Unable to sign in.';
 			resetCaptcha();
+		} finally {
+			submitting = false;
+		}
+	}
+
+	async function signInWithPasskey(): Promise<void> {
+		if (passkeyLoading) return;
+		error = null;
+		passkeyLoading = true;
+		try {
+			await auth.loginWithPasskey();
+			await goto(auth.user?.mustChangePassword ? '/change-password' : nextPath(), {
+				replaceState: true,
+			});
+		} catch (cause) {
+			const name = cause instanceof DOMException ? cause.name : '';
+			error =
+				name === 'NotAllowedError'
+					? 'No passkey was available, or the request was cancelled.'
+					: cause instanceof Error
+						? cause.message
+						: 'Unable to sign in with a passkey.';
+		} finally {
+			passkeyLoading = false;
+		}
+	}
+
+	async function verify(event: SubmitEvent): Promise<void> {
+		event.preventDefault();
+		if (!challenge || submitting || code.trim().length < 6) return;
+		error = null;
+		submitting = true;
+		try {
+			await auth.verifyTwoFactor(challenge.challengeToken, code.trim());
+			await goto(auth.user?.mustChangePassword ? '/change-password' : nextPath(), {
+				replaceState: true,
+			});
+		} catch (cause) {
+			error = cause instanceof Error ? cause.message : 'Unable to verify that code.';
 		} finally {
 			submitting = false;
 		}
@@ -215,7 +268,7 @@
 					<div class="skeleton h-11 w-full rounded-xl"></div>
 				</div>
 			{:else}
-				<form class="space-y-4" onsubmit={submit} novalidate>
+				<form class="space-y-4" onsubmit={challenge ? verify : submit} novalidate>
 					{#if error}
 						<div
 							class="border-red/25 bg-red/8 text-red rounded-xl border px-3.5 py-3 text-[12px] leading-5"
@@ -224,6 +277,37 @@
 							{error}
 						</div>
 					{/if}
+					{#if challenge}
+						<div class="space-y-2">
+							<div
+								class="border-mauve/20 bg-mauve/8 text-mauve flex items-center gap-2 rounded-xl border px-3.5 py-3 text-[11px] leading-5"
+							>
+								<ShieldCheck class="size-4 shrink-0" aria-hidden="true" />
+								Two-factor authentication is required for this account.
+							</div>
+							<Label for="two-factor-code">Authenticator or recovery code</Label>
+							<Input
+								id="two-factor-code"
+								class="h-11 font-mono tracking-[0.12em]"
+								bind:value={code}
+								autocomplete="one-time-code"
+								placeholder="123 456"
+								maxlength={64}
+								data-autofocus
+							/>
+							<button
+								type="button"
+								class="text-overlay0 hover:text-text text-[10px] underline-offset-2 hover:underline"
+								onclick={() => {
+									challenge = null;
+									code = '';
+									error = null;
+								}}
+							>
+								Use a different account
+							</button>
+						</div>
+					{:else}
 					<div class="space-y-1.5">
 						<Label for="username">Username</Label>
 						<Input
@@ -275,6 +359,17 @@
 						onverify={() => void runCaptcha()}
 						onvisualanswer={answerVisualCheck}
 					/>
+					{/if}
+					{#if challenge}
+					<Button
+						type="submit"
+						class="w-full"
+						loading={submitting}
+						disabled={submitting || code.trim().length < 6}
+					>
+						Verify code
+					</Button>
+					{:else}
 					<Button
 						type="submit"
 						class="w-full"
@@ -283,7 +378,22 @@
 					>
 						Sign in
 					</Button>
+					{/if}
 				</form>
+
+				{#if !challenge && passkeySupported}
+					<div class="mt-3">
+						<Button
+							variant="secondary"
+							class="w-full"
+							loading={passkeyLoading}
+							onclick={() => void signInWithPasskey()}
+						>
+							<Fingerprint class="size-4" aria-hidden="true" />
+							Sign in with a passkey
+						</Button>
+					</div>
+				{/if}
 
 				<div class="mt-6 flex items-center gap-3">
 					<div class="bg-surface1/40 h-px flex-1"></div>

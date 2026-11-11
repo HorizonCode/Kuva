@@ -9,6 +9,7 @@ import {
 	INSTANCE_BORDER_RADIUS_MIN,
 	INSTANCE_CORNER_SHAPES,
 	API_KEY_SCOPES,
+	AUDIT_ACTIONS,
 	INVITATION_STATUSES,
 	PUBLIC_URL_MAX_LENGTH,
 	SHAREX_TYPES,
@@ -26,6 +27,7 @@ export const UploadSourceSchema = Type.Union(UPLOAD_SOURCES.map((source) => Type
 export const ApiKeyScopeSchema = Type.Union(API_KEY_SCOPES.map((scope) => Type.Literal(scope)));
 export const UploadKindSchema = Type.Union(UPLOAD_KINDS.map((kind) => Type.Literal(kind)));
 export const SharexTypeSchema = Type.Union(SHAREX_TYPES.map((type) => Type.Literal(type)));
+export const AuditActionSchema = Type.Union(AUDIT_ACTIONS.map((action) => Type.Literal(action)));
 
 export const UserDTOSchema = Type.Object({
 	id: Type.String(),
@@ -35,6 +37,7 @@ export const UserDTOSchema = Type.Object({
 	storageUsedBytes: Type.Number(),
 	disabled: Type.Boolean(),
 	mustChangePassword: Type.Boolean(),
+	twoFactorEnabled: Type.Boolean(),
 	createdAt: Type.String(),
 });
 export type UserDTO = Static<typeof UserDTOSchema>;
@@ -90,6 +93,35 @@ export const AdminSourceBreakdownSchema = Type.Object({
 });
 export type AdminSourceBreakdown = Static<typeof AdminSourceBreakdownSchema>;
 
+/** Capacity and writability of the filesystem that stores uploaded content. */
+export const StorageDiskHealthSchema = Type.Object({
+	path: Type.String(),
+	writable: Type.Boolean(),
+	totalBytes: Type.Number(),
+	usedBytes: Type.Number(),
+	availableBytes: Type.Number(),
+	usedPercent: Type.Number(),
+});
+export type StorageDiskHealth = Static<typeof StorageDiskHealthSchema>;
+
+/** Best-effort SMART health report for the uploads block device. */
+export const StorageSmartHealthSchema = Type.Object({
+	status: Type.Union([
+		Type.Literal('passed'),
+		Type.Literal('failing'),
+		Type.Literal('unavailable'),
+		Type.Literal('unsupported'),
+	]),
+	device: Type.Union([Type.String(), Type.Null()]),
+	model: Type.Union([Type.String(), Type.Null()]),
+	serial: Type.Union([Type.String(), Type.Null()]),
+	temperatureCelsius: Type.Union([Type.Number(), Type.Null()]),
+	powerOnHours: Type.Union([Type.Number(), Type.Null()]),
+	message: Type.Union([Type.String(), Type.Null()]),
+	checkedAt: Type.String(),
+});
+export type StorageSmartHealth = Static<typeof StorageSmartHealthSchema>;
+
 export const AdminSystemSchema = Type.Object({
 	generatedAt: Type.String(),
 	uploadsByKind: Type.Array(AdminKindBreakdownSchema),
@@ -98,6 +130,9 @@ export const AdminSystemSchema = Type.Object({
 	totalViews: Type.Number(),
 	protectedUploads: Type.Number(),
 	expiringUploads: Type.Number(),
+	disk: Type.Union([StorageDiskHealthSchema, Type.Null()]),
+	lowSpaceThresholdPercent: Type.Number(),
+	smart: StorageSmartHealthSchema,
 	invitationStore: Type.Boolean(),
 	databaseLatencyMs: Type.Number(),
 	activeConnections: Type.Number(),
@@ -123,6 +158,7 @@ export const UploadDTOSchema = Type.Object({
 	views: Type.Number(),
 	downloads: Type.Number(),
 	maxDownloads: Type.Union([Type.Number(), Type.Null()]),
+	tags: Type.Array(Type.String()),
 	status: UploadStatusSchema,
 	passwordProtected: Type.Boolean(),
 	deleteOnRead: Type.Boolean(),
@@ -227,6 +263,21 @@ export const SessionDTOSchema = Type.Object({
 });
 export type SessionDTO = Static<typeof SessionDTOSchema>;
 
+export const PasskeyDTOSchema = Type.Object({
+	id: Type.String(),
+	name: Type.String(),
+	deviceType: Type.String(),
+	backedUp: Type.Boolean(),
+	createdAt: Type.String(),
+	lastUsedAt: Type.Union([Type.String(), Type.Null()]),
+});
+export type PasskeyDTO = Static<typeof PasskeyDTOSchema>;
+
+export const PasskeyListResponseSchema = Type.Object({
+	passkeys: Type.Array(PasskeyDTOSchema),
+});
+export type PasskeyListResponse = Static<typeof PasskeyListResponseSchema>;
+
 export const InvitationDTOSchema = Type.Object({
 	id: Type.String(),
 	codeHint: Type.String(),
@@ -266,9 +317,18 @@ export const SystemStatsSchema = Type.Object({
 });
 export type SystemStats = Static<typeof SystemStatsSchema>;
 
+export const UploadKindCountsSchema = Type.Object({
+	all: Type.Number(),
+	image: Type.Number(),
+	files: Type.Number(),
+	link: Type.Number(),
+});
+export type UploadKindCounts = Static<typeof UploadKindCountsSchema>;
+
 export const UploadListResponseSchema = Type.Object({
 	uploads: Type.Array(UploadDTOSchema),
 	total: Type.Number(),
+	counts: UploadKindCountsSchema,
 });
 export type UploadListResponse = Static<typeof UploadListResponseSchema>;
 
@@ -282,11 +342,84 @@ export const UploadResponseSchema = Type.Object({
 });
 export type UploadResponse = Static<typeof UploadResponseSchema>;
 
+export const ResumableUploadSessionSchema = Type.Object({
+	id: Type.String(),
+	offsetBytes: Type.Number(),
+	sizeBytes: Type.Number(),
+	chunkSize: Type.Number(),
+	expiresAt: Type.String(),
+});
+export type ResumableUploadSession = Static<typeof ResumableUploadSessionSchema>;
+
+export const ResumableUploadChunkResponseSchema = Type.Object({
+	offsetBytes: Type.Number(),
+});
+export type ResumableUploadChunkResponse = Static<typeof ResumableUploadChunkResponseSchema>;
+
 export const AuthResponseSchema = Type.Object({
 	user: UserDTOSchema,
 	sessionId: Type.String(),
 });
 export type AuthResponse = Static<typeof AuthResponseSchema>;
+
+export const TwoFactorChallengeSchema = Type.Object({
+	twoFactorRequired: Type.Literal(true),
+	challengeToken: Type.String(),
+	expiresAt: Type.String(),
+});
+export type TwoFactorChallenge = Static<typeof TwoFactorChallengeSchema>;
+
+export const LoginResponseSchema = Type.Union([AuthResponseSchema, TwoFactorChallengeSchema]);
+export type LoginResponse = Static<typeof LoginResponseSchema>;
+
+export const TwoFactorSetupResponseSchema = Type.Object({
+	secret: Type.String(),
+	uri: Type.String(),
+});
+export type TwoFactorSetupResponse = Static<typeof TwoFactorSetupResponseSchema>;
+
+export const TwoFactorEnableResponseSchema = Type.Object({
+	recoveryCodes: Type.Array(Type.String()),
+	user: UserDTOSchema,
+});
+export type TwoFactorEnableResponse = Static<typeof TwoFactorEnableResponseSchema>;
+
+export const AuditEventDTOSchema = Type.Object({
+	id: Type.String(),
+	actorId: Type.Union([Type.String(), Type.Null()]),
+	actorUsername: Type.Union([Type.String(), Type.Null()]),
+	action: AuditActionSchema,
+	targetType: Type.Union([Type.String(), Type.Null()]),
+	targetId: Type.Union([Type.String(), Type.Null()]),
+	targetLabel: Type.Union([Type.String(), Type.Null()]),
+	ip: Type.Union([Type.String(), Type.Null()]),
+	createdAt: Type.String(),
+});
+export type AuditEventDTO = Static<typeof AuditEventDTOSchema>;
+
+export const AuditEventListResponseSchema = Type.Object({
+	events: Type.Array(AuditEventDTOSchema),
+	total: Type.Number(),
+});
+export type AuditEventListResponse = Static<typeof AuditEventListResponseSchema>;
+
+export const StorageHealthSchema = Type.Object({
+	generatedAt: Type.String(),
+	totalUploads: Type.Number(),
+	originalFiles: Type.Number(),
+	thumbnailFiles: Type.Number(),
+	missingFiles: Type.Number(),
+	orphanedFiles: Type.Number(),
+	orphanedBytes: Type.Number(),
+	missingSamples: Type.Array(Type.String()),
+	orphanedSamples: Type.Array(Type.String()),
+});
+export type StorageHealth = Static<typeof StorageHealthSchema>;
+
+export const StorageSettingsSchema = Type.Object({
+	trashRetentionDays: Type.Number(),
+});
+export type StorageSettings = Static<typeof StorageSettingsSchema>;
 
 export const InstanceFontSchema = Type.Union([
 	Type.Literal('unbounded'),

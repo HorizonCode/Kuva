@@ -2,12 +2,13 @@ import type {
 	AdminActivityDTO,
 	AdminUserDTO,
 	ApiKeyDTO,
+	PasskeyDTO,
 	SessionDTO,
 	SystemStats,
 	UploadDTO,
 	UserDTO,
 } from '@kuva/shared';
-import type { ApiKeyRow, SessionRow, UploadRow, UserRow } from '@kuva/lib';
+import type { ApiKeyRow, PasskeyRow, SessionRow, UploadRow, UserRow } from '@kuva/lib';
 
 function iso(value: Date | string): string {
 	return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
@@ -26,6 +27,7 @@ export function toUserDTO(row: UserRow): UserDTO {
 		storageUsedBytes: Number(row.storageUsedBytes),
 		disabled: row.disabled,
 		mustChangePassword: row.mustChangePassword,
+		twoFactorEnabled: row.twoFactorEnabledAt !== null,
 		createdAt: iso(row.createdAt),
 	};
 }
@@ -106,6 +108,7 @@ export function toUploadDTO(row: UploadRow, baseUrl: string): UploadDTO {
 		views: Number(row.views),
 		downloads: Number(row.downloads),
 		maxDownloads: row.maxDownloads,
+		tags: row.tags ?? [],
 		status: row.status,
 		source: row.source,
 		passwordProtected,
@@ -134,6 +137,17 @@ export function toApiKeyDTO(row: ApiKeyRow): ApiKeyDTO {
 		prefix: row.prefix,
 		scopes: row.scopes,
 		expiresAt: isoOrNull(row.expiresAt),
+		createdAt: iso(row.createdAt),
+		lastUsedAt: isoOrNull(row.lastUsedAt),
+	};
+}
+
+export function toPasskeyDTO(row: PasskeyRow): PasskeyDTO {
+	return {
+		id: row.id,
+		name: row.name,
+		deviceType: row.deviceType,
+		backedUp: row.backedUp,
 		createdAt: iso(row.createdAt),
 		lastUsedAt: isoOrNull(row.lastUsedAt),
 	};

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Check, Copy, ExternalLink, FileImage, FileText, Settings2, X } from '@lucide/svelte';
+import { Check, Copy, ExternalLink, FileImage, FileText, RotateCcw, Settings2, X } from '@lucide/svelte';
 	import { formatBytes, type UploadDTO } from '@kuva/shared';
 	import { gallery, type UploadTask } from '$lib/realtime/gallery.svelte';
 	import { viewerPath } from '$lib/upload-links';
@@ -80,7 +80,7 @@
 				</span>
 			{/if}
 			<div class="min-w-0">
-				<h2 class="text-text text-xs font-semibold">Upload status</h2>
+				<h2 class="text-text text-xs font-semibold">Upload queue</h2>
 				<p class="text-overlay0 mt-0.5 truncate text-[10px]" aria-live="polite">{summary}</p>
 			</div>
 		</div>
@@ -119,6 +119,8 @@
 								{formatBytes(task.sizeBytes)}
 								<span class="px-1">·</span>
 								{task.kind === 'image' ? 'Image' : 'File'}
+								<span class="px-1">·</span>
+								{task.mode === 'resumable' ? 'Resumable' : 'Direct'}
 							</p>
 						</div>
 						<div class="flex shrink-0 items-center gap-1">
@@ -133,8 +135,11 @@
 							<button
 								type="button"
 								class="icon-btn size-6"
-								aria-label={`Dismiss ${task.name}`}
-								onclick={() => gallery.dismissTask(task.id)}
+								aria-label={`${task.status === 'queued' || task.status === 'uploading' ? 'Cancel' : 'Dismiss'} ${task.name}`}
+								onclick={() =>
+									task.status === 'queued' || task.status === 'uploading'
+										? gallery.cancelTask(task.id)
+										: gallery.dismissTask(task.id)}
 							>
 								<X class="size-3" />
 							</button>
@@ -148,10 +153,25 @@
 								>{task.progress}%</span
 							>
 						</div>
+						{#if task.mode === 'resumable' && task.uploadedBytes > 0}
+							<p class="text-overlay0 mt-1 text-[9px] tabular-nums">
+								{formatBytes(task.uploadedBytes)} of {formatBytes(task.sizeBytes)} sent
+							</p>
+						{/if}
 					{:else if task.status === 'queued'}
 						<p class="text-overlay0 mt-1.5 text-[9.5px]">Waiting to start…</p>
 					{:else if task.status === 'error'}
-						<p class="text-red mt-1.5 text-[10px]">{task.error ?? 'Upload failed.'}</p>
+						<div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+							<p class="text-red text-[10px]">{task.error ?? 'Upload failed.'}</p>
+							<button
+								type="button"
+								class="text-subtext0 hover:text-text inline-flex items-center gap-1 text-[10px] font-medium transition-colors"
+								onclick={() => gallery.retryTask(task.id)}
+							>
+								<RotateCcw class="size-3" aria-hidden="true" />
+								Retry
+							</button>
+						</div>
 					{:else if upload}
 						<div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
 							<button

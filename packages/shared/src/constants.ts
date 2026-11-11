@@ -41,6 +41,12 @@ export const DEFAULT_MAX_FILE_SIZE = 25 * 1024 * 1024;
 /** 1 MiB of text per paste. */
 export const MAX_TEXT_BYTES = 1024 * 1024;
 
+/** Chunk size for resumable browser uploads. */
+export const RESUMABLE_UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
+
+/** Incomplete upload sessions are reclaimed after this window. */
+export const RESUMABLE_UPLOAD_SESSION_TTL_MS = 24 * 60 * 60_000;
+
 /** 2048 characters per shared URL. */
 export const MAX_URL_LENGTH = 2048;
 
@@ -134,3 +140,54 @@ export const API_KEY_SCOPE_LABELS: Record<ApiKeyScope, string> = {
 	delete: 'Delete & empty trash',
 };
 export const TRASH_RETENTION_DAYS = 30;
+export const MAX_TAGS_PER_UPLOAD = 12;
+export const MAX_TAG_LENGTH = 24;
+export const TWO_FACTOR_RECOVERY_CODE_COUNT = 8;
+export const TWO_FACTOR_CHALLENGE_TTL_MS = 5 * 60_000;
+export const TWO_FACTOR_MAX_ATTEMPTS = 5;
+export const AUDIT_RETENTION_DAYS = 180;
+export const MAX_AUDIT_PAGE_SIZE = 100;
+
+export const AUDIT_ACTIONS = [
+	'auth.login',
+	'auth.login_failed',
+	'auth.password_changed',
+	'auth.2fa_enabled',
+	'auth.2fa_disabled',
+	'auth.2fa_reset',
+	'auth.passkey_login',
+	'auth.passkey_added',
+	'auth.passkey_removed',
+	'admin.user_created',
+	'admin.user_updated',
+	'admin.user_deleted',
+	'admin.key_created',
+	'api_key.created',
+	'api_key.revoked',
+	'invitation.created',
+	'invitation.revoked',
+	'instance.updated',
+	'instance.storage_updated',
+] as const;
+export type AuditAction = (typeof AUDIT_ACTIONS)[number];
+export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
+	'auth.login': 'Signed in',
+	'auth.login_failed': 'Sign-in failed',
+	'auth.password_changed': 'Password changed',
+	'auth.2fa_enabled': 'Two-factor enabled',
+	'auth.2fa_disabled': 'Two-factor disabled',
+	'auth.2fa_reset': 'Two-factor reset by admin',
+	'auth.passkey_login': 'Signed in with a passkey',
+	'auth.passkey_added': 'Passkey added',
+	'auth.passkey_removed': 'Passkey removed',
+	'admin.user_created': 'User created',
+	'admin.user_updated': 'User updated',
+	'admin.user_deleted': 'User deleted',
+	'admin.key_created': 'API key created for user',
+	'api_key.created': 'API key created',
+	'api_key.revoked': 'API key revoked',
+	'invitation.created': 'Invitation created',
+	'invitation.revoked': 'Invitation revoked',
+	'instance.updated': 'Instance settings updated',
+	'instance.storage_updated': 'Storage retention updated',
+};

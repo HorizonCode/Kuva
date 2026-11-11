@@ -6,6 +6,7 @@
 		Pencil,
 		Plus,
 		Search,
+		ShieldOff,
 		Trash2,
 		UserPlus,
 		X,
@@ -49,6 +50,7 @@
 	let deleteTarget = $state<AdminUserDTO | null>(null);
 	let deleting = $state(false);
 	let creatingKeyFor = $state<string | null>(null);
+	let resettingTwoFactorFor = $state<string | null>(null);
 	let secretOpen = $state(false);
 	let newSecret = $state<string | null>(null);
 	let secretUsername = $state('');
@@ -177,6 +179,20 @@
 		}
 	}
 
+	async function resetTwoFactor(user: AdminUserDTO): Promise<void> {
+		resettingTwoFactorFor = user.id;
+		try {
+			const { data, error } = await getApi().api.admin.users({ id: user.id })['2fa'].delete();
+			if (error || !data) throw new Error(apiErrorMessage(error, 'Could not reset two-factor authentication.'));
+			admin.upsert(data);
+			toasts.success('Two-factor reset', user.username);
+		} catch (error) {
+			toasts.error('Could not reset two-factor', apiErrorMessage(error));
+		} finally {
+			resettingTwoFactorFor = null;
+		}
+	}
+
 	async function copySecret(): Promise<void> {
 		if (!newSecret) return;
 		try {
@@ -295,6 +311,9 @@
 										<div class="min-w-0">
 											<p class="text-text flex items-center gap-1.5 font-medium">
 												{user.username}
+												{#if user.twoFactorEnabled}
+													<span class="border-green/25 bg-green/8 text-green rounded border px-1 py-0.5 text-[7px] font-semibold uppercase">2FA</span>
+												{/if}
 												{#if user.id === auth.user?.id}
 													<span class="text-overlay0 text-[8px] font-normal">(you)</span>
 												{/if}
@@ -358,6 +377,19 @@
 												<KeyRound class="size-3.5" />
 											{/if}
 										</UiButton>
+										{#if user.twoFactorEnabled}
+											<UiButton
+												variant="ghost"
+												size="icon-sm"
+												class="size-7"
+												title="Reset two-factor authentication"
+												aria-label={`Reset two-factor authentication for ${user.username}`}
+												disabled={resettingTwoFactorFor === user.id}
+												onclick={() => void resetTwoFactor(user)}
+											>
+												<ShieldOff class="size-3.5" />
+											</UiButton>
+										{/if}
 										<UiButton
 											variant="ghost"
 											size="icon-sm"

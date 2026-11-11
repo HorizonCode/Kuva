@@ -21,6 +21,7 @@
 		"@kuva/code-editor": "workspace:*",
 		"@kuva/doc-viewer": "workspace:*",
 		"@kuva/shared": "workspace:*",
+		"@simplewebauthn/browser": "^14.0.0",
 		"clsx": "^2.1.1",
 		"dompurify": "3.4.15",
 		"highlight.js": "^11.12.0",

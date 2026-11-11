@@ -39,6 +39,7 @@
 		Lock,
 		Maximize2,
 		Minimize2,
+		Music,
 		Search,
 		Share2,
 		Timer,
@@ -51,6 +52,7 @@
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
 	import { toasts } from '$lib/toasts.svelte';
+	import { fileMediaKind } from '$lib/file-preview';
 	import { copyText } from '$lib/utils';
 	import type { ActionData, PageData } from './$types';
 
@@ -176,6 +178,15 @@
 			!share.oneTimePreview &&
 			isDocumentViewable(share.extension || share.originalName, share.mimeType),
 	);
+	const mediaKind = $derived(
+		share.kind === 'file' &&
+			share.status === 'ready' &&
+			!share.locked &&
+			!share.oneTimePreview
+			? fileMediaKind(share)
+			: null,
+	);
+	const mediaSrc = $derived(`${rawUrl}?stream=1`);
 	const canPreviewTextFile = $derived(
 		share.kind === 'file' &&
 			share.status === 'ready' &&
@@ -928,6 +939,87 @@
 							<Link2 class="size-4" aria-hidden="true" />
 						</UiButton>
 						{@render fullscreenControl()}
+					</div>
+				</div>
+			</div>
+		{:else if mediaKind === 'video'}
+			<div class="bg-page relative h-full w-full overflow-hidden">
+				<div class="flex size-full items-center justify-center bg-black p-2 sm:p-4">
+					<!-- svelte-ignore a11y_media_has_caption (user-uploaded media has no caption track) -->
+					<video
+						controls
+						playsinline
+						preload="metadata"
+						src={mediaSrc}
+						class="max-h-full max-w-full rounded-xl"
+						aria-label={share.name}
+					></video>
+				</div>
+				<div
+					class="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex justify-end p-3 pb-[calc(2.5rem+env(safe-area-inset-bottom))] sm:p-4 sm:pb-[calc(2.75rem+env(safe-area-inset-bottom))]"
+				>
+					<div class="glass pointer-events-auto flex items-center gap-1 rounded-2xl p-1.5">
+						<span class="text-overlay0 flex items-center gap-1 px-1.5 text-[10px]" title="Views">
+							<Eye class="size-3.5" aria-hidden="true" />
+							<span class="tabular-nums">{share.views}</span>
+						</span>
+						<a
+							class={buttonVariants({ variant: 'ghost', size: 'icon-sm' })}
+							href={rawUrl}
+							download={share.originalName}
+							aria-label="Download video"
+							title="Download video"
+						>
+							<Download class="size-4" aria-hidden="true" />
+						</a>
+						<UiButton
+							variant="ghost"
+							size="icon-sm"
+							onclick={() => copy(canonicalUrl, 'Link copied')}
+							aria-label="Copy link"
+							title="Copy link"
+						>
+							<Link2 class="size-4" aria-hidden="true" />
+						</UiButton>
+						{@render fullscreenControl()}
+					</div>
+				</div>
+			</div>
+		{:else if mediaKind === 'audio'}
+			<div class="bg-page flex h-full w-full items-center justify-center overflow-hidden p-4 sm:p-8">
+				<div
+					class="bg-mantle/85 w-full max-w-xl rounded-[var(--radius-3xl)] border border-white/[0.08] p-6 text-center shadow-[0_24px_80px_rgba(0,0,0,0.28)] sm:p-9"
+				>
+					<span
+						class="border-lavender/20 bg-lavender/10 text-lavender mx-auto grid size-16 place-items-center rounded-2xl border"
+					>
+						<Music class="size-7" aria-hidden="true" />
+					</span>
+					<p class="eyebrow mt-5">Audio file</p>
+					<h1 class="text-text mt-2 truncate text-xl font-semibold tracking-[-0.03em]">
+						{share.name}
+					</h1>
+					<p class="text-overlay0 mt-1.5 font-mono text-[10px] uppercase">
+						{share.extension} · {formatBytes(share.sizeBytes)}
+					</p>
+					<audio controls preload="metadata" src={mediaSrc} class="mt-6 w-full"></audio>
+					<div class="mt-5 flex flex-wrap items-center justify-center gap-2">
+						<a
+							class={buttonVariants({ variant: 'secondary', size: 'sm' })}
+							href={rawUrl}
+							download={share.originalName}
+						>
+							<Download class="size-3.5" aria-hidden="true" />
+							Download audio
+						</a>
+						<UiButton
+							variant="secondary"
+							size="sm"
+							onclick={() => copy(canonicalUrl, 'Link copied')}
+						>
+							<Link2 class="size-3.5" aria-hidden="true" />
+							Copy link
+						</UiButton>
 					</div>
 				</div>
 			</div>

@@ -4,10 +4,21 @@ import { runMigrations } from './db/migrate';
 import { config } from '@kuva/lib';
 import { createApp } from './app';
 import { getInstanceSettings } from './services/instance';
+import { inspectSmartStartup } from './services/smart-health';
 
 async function main(): Promise<void> {
 	await runMigrations();
 	await ensureStorage();
+	try {
+		const smartStartup = await inspectSmartStartup();
+		if (smartStartup.ready && smartStartup.smartctlPath) {
+			console.log(`[kuva] SMART startup check passed: ${smartStartup.message}`);
+		} else {
+			console.warn(`[kuva] SMART startup check: ${smartStartup.message}`);
+		}
+	} catch (error) {
+		console.warn('[kuva] SMART startup check could not be completed', error);
+	}
 
 	const settings = await getInstanceSettings();
 	if (settings.publicUrl) {
@@ -28,6 +39,7 @@ async function main(): Promise<void> {
 	runtime.hub.attachServer(server);
 	runtime.hub.startHeartbeat();
 	runtime.stats.start();
+	runtime.smart.start();
 
 	console.log(`[kuva] API listening on http://${config.host}:${server.port}`);
 	console.log(`[kuva] OpenAPI docs at ${config.baseUrl}/api/docs`);
@@ -39,6 +51,7 @@ async function main(): Promise<void> {
 		stopping = true;
 		console.log(`\n[kuva] ${signal} received; shutting down.`);
 		runtime.stats.stop();
+		runtime.smart.stop();
 		await runtime.views.stop();
 		runtime.hub.stop();
 		await runtime.app.stop();
