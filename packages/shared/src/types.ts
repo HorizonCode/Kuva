@@ -34,6 +34,7 @@ export const UserDTOSchema = Type.Object({
 	quotaBytes: Type.Number(),
 	storageUsedBytes: Type.Number(),
 	disabled: Type.Boolean(),
+	mustChangePassword: Type.Boolean(),
 	createdAt: Type.String(),
 });
 export type UserDTO = Static<typeof UserDTOSchema>;

@@ -400,7 +400,7 @@
 <Sheet
 	open={createOpen}
 	title="Create a user"
-	description="They can sign in immediately and upload to their own private gallery."
+	description="They'll sign in with a temporary password and choose their own before using the account."
 	onclose={() => (createOpen = false)}
 >
 	<form class="flex min-h-0 flex-1 flex-col" onsubmit={createUser}>
@@ -469,7 +469,7 @@
 					required
 				/>
 				<p class="text-overlay0 mt-1 text-[9.5px] leading-4">
-					At least 8 characters. Share it over a secure channel.
+					At least 8 characters. They'll be prompted to replace it after signing in.
 				</p>
 			</div>
 
@@ -504,7 +504,7 @@
 <Sheet
 	open={editOpen}
 	title="Edit user"
-	description="Changes apply immediately. Disabling a user or resetting their password revokes all their sessions."
+	description="Changes apply immediately. Disabling a user or resetting their password revokes all their sessions; a reset password must be changed after signing in."
 	onclose={() => (editOpen = false)}
 >
 	<form class="flex min-h-0 flex-1 flex-col" onsubmit={saveUser}>

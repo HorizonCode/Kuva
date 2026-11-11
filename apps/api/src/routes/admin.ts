@@ -62,6 +62,7 @@ export function createAdminRoutes(deps: AdminRouteDeps) {
 					.values({
 						username,
 						passwordHash,
+						mustChangePassword: true,
 						role: body.role ?? 'user',
 						quotaBytes,
 					})
@@ -111,6 +112,7 @@ export function createAdminRoutes(deps: AdminRouteDeps) {
 				if (body.password !== undefined) {
 					validatePassword(body.password);
 					updates.passwordHash = await hashPassword(body.password);
+					updates.mustChangePassword = true;
 				}
 
 				const [updated] = await db

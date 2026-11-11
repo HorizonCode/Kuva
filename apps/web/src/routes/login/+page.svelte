@@ -96,7 +96,9 @@
 		void (async () => {
 			const user = await auth.init(true);
 			if (user) {
-				await goto(nextPath(), { replaceState: true });
+				await goto(user.mustChangePassword ? '/change-password' : nextPath(), {
+					replaceState: true,
+				});
 				return;
 			}
 			needsSetup = await auth.needsSetup();
@@ -117,7 +119,9 @@
 			const captcha = captchaProof ?? (await runCaptcha());
 			if (!captcha) return;
 			await auth.login(username.trim(), password, captcha);
-			await goto(nextPath(), { replaceState: true });
+			await goto(auth.user?.mustChangePassword ? '/change-password' : nextPath(), {
+				replaceState: true,
+			});
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : 'Unable to sign in.';
 			resetCaptcha();

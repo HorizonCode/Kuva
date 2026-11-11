@@ -25,6 +25,7 @@ export function toUserDTO(row: UserRow): UserDTO {
 		quotaBytes: Number(row.quotaBytes),
 		storageUsedBytes: Number(row.storageUsedBytes),
 		disabled: row.disabled,
+		mustChangePassword: row.mustChangePassword,
 		createdAt: iso(row.createdAt),
 	};
 }

@@ -209,7 +209,7 @@ Kuva is invitation-only after setup:
 1. The first visit to `/setup` creates the administrator and optionally sets the public origin.
 2. In **Admin → Invitation codes**, the admin creates a single-use code and chooses how long it stays valid (1 hour to 30 days).
 3. The recipient opens `/register`, verifies the code, and creates their own account.
-4. Admins can still create a user directly from **Admin → Create user** with a temporary password.
+4. Admins can still create a user directly from **Admin → Create user** with a temporary password; the user must replace it after signing in.
 
 Invitation codes are stored only as SHA-256 hashes in DragonflyDB. Each one is single-use, is claimed atomically during registration, and disappears when its TTL expires or an admin revokes it. Codes are shown in full only once, when they are created. New and revoked codes appear live in every open admin session. The optional `bun run seed` exists for automated provisioning; it refuses to run if any user exists.
 

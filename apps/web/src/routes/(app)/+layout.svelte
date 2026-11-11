@@ -48,6 +48,11 @@
 				await goto(`/login?next=${encodeURIComponent(next)}`, { replaceState: true });
 				return;
 			}
+			if (user.mustChangePassword) {
+				redirecting = true;
+				await goto('/change-password', { replaceState: true });
+				return;
+			}
 			startRealtime();
 			await gallery.load();
 			if (auth.isAdmin) void admin.load();
@@ -56,7 +61,14 @@
 	});
 
 	$effect(() => {
-		if (ready && auth.initialized && !auth.user) {
+		if (!auth.initialized || redirecting) return;
+		if (auth.user?.mustChangePassword) {
+			redirecting = true;
+			stopRealtime();
+			void goto('/change-password', { replaceState: true });
+			return;
+		}
+		if (ready && !auth.user) {
 			redirecting = true;
 			void goto('/login', { replaceState: true });
 		}

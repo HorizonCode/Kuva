@@ -120,6 +120,13 @@
       "when": 1794322610154,
       "tag": "0016_furry_the_professor",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1794396826099,
+      "tag": "0017_giant_kulan_gath",
+      "breakpoints": true
     }
   ]
 }

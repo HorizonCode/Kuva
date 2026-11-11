@@ -44,6 +44,7 @@ export const users = pgTable(
 		quotaBytes: bigint('quota_bytes', { mode: 'number' }).notNull().default(DEFAULT_QUOTA_BYTES),
 		storageUsedBytes: bigint('storage_used_bytes', { mode: 'number' }).notNull().default(0),
 		disabled: boolean('disabled').notNull().default(false),
+		mustChangePassword: boolean('must_change_password').notNull().default(false),
 		createdAt: createdAt(),
 		updatedAt: updatedAt(),
 	},

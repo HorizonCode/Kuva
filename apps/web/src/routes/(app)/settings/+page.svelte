@@ -410,12 +410,22 @@
 
 	function deviceFor(userAgent: string | null) {
 		const ua = (userAgent ?? '').toLowerCase();
-		if (/iphone|android|mobile|ipad/.test(ua)) return { icon: Smartphone, label: 'Mobile device' };
-		if (/firefox/.test(ua)) return { icon: Laptop, label: 'Firefox' };
-		if (/edg\//.test(ua)) return { icon: Laptop, label: 'Edge' };
-		if (/chrome|crios/.test(ua)) return { icon: Laptop, label: 'Chrome' };
-		if (/safari/.test(ua)) return { icon: Laptop, label: 'Safari' };
+		const icon = /iphone|android|mobile|ipad/.test(ua) ? Smartphone : Laptop;
+		if (/firefox/.test(ua)) return { icon, label: 'Firefox' };
+		if (/edg\//.test(ua)) return { icon, label: 'Edge' };
+		if (/chrome|crios/.test(ua)) return { icon, label: 'Chrome' };
+		if (/safari/.test(ua)) return { icon, label: 'Safari' };
 		return { icon: Monitor, label: 'Unknown browser' };
+	}
+
+	function platformFor(userAgent: string | null): string {
+		const ua = (userAgent ?? '').toLowerCase();
+		if (/iphone|ipad|ipod/.test(ua)) return 'iOS';
+		if (/android/.test(ua)) return 'Android';
+		if (/mac os x|macintosh/.test(ua)) return 'macOS';
+		if (/windows/.test(ua)) return 'Windows';
+		if (/linux/.test(ua)) return 'Linux';
+		return 'Unknown platform';
 	}
 
 	function quotaGb(value: number): string {
@@ -612,78 +622,85 @@
 			role="tabpanel"
 			aria-labelledby="settings-tab-security"
 			tabindex="0"
-			class="page-enter max-w-2xl"
+			class="page-enter"
 		>
-			<div class="card p-5 sm:p-6">
-				<div class="flex items-start gap-3">
-					<span
-						class="border-mauve/20 bg-mauve/8 text-mauve grid size-10 shrink-0 place-items-center rounded-xl border"
-					>
-						<ShieldCheck class="size-4" aria-hidden="true" />
-					</span>
-					<div>
-						<h2 class="text-sm font-semibold">Change password</h2>
-						<p class="text-subtext0 mt-1 text-[11px] leading-5">
-							Other browsers will be signed out. This session stays active so you can keep working.
-						</p>
+			<div class="card overflow-hidden">
+				<div class="grid lg:grid-cols-[minmax(280px,0.8fr)_minmax(0,1.2fr)]">
+					<div class="border-b border-white/[0.055] p-5 sm:p-6 lg:border-r lg:border-b-0">
+						<div class="flex items-start gap-3">
+							<span
+								class="border-mauve/20 bg-mauve/8 text-mauve grid size-10 shrink-0 place-items-center rounded-xl border"
+							>
+								<ShieldCheck class="size-4" aria-hidden="true" />
+							</span>
+							<div>
+								<h2 class="text-sm font-semibold">Change password</h2>
+								<p class="text-subtext0 mt-1 text-[11px] leading-5">
+									Other browsers will be signed out. This session stays active so you can keep
+									working.
+								</p>
+							</div>
+						</div>
+						<div class="border-surface1/35 bg-surface0/25 mt-5 rounded-xl border p-3.5">
+							<p class="text-overlay0 text-[10px] leading-5">
+								Use at least 8 characters. API keys and uploader configs keep working, so revoke any
+								unrecognized keys from the API keys tab.
+							</p>
+						</div>
 					</div>
+					<form class="min-w-0 space-y-5 p-5 sm:p-6" onsubmit={changePassword}>
+						<div class="space-y-1.5">
+							<Label for="current-password">Current password</Label>
+							<Input
+								id="current-password"
+								type="password"
+								bind:value={currentPassword}
+								autocomplete="current-password"
+								required
+								maxlength={200}
+							/>
+						</div>
+						<div class="grid gap-4 sm:grid-cols-2">
+							<div class="space-y-1.5">
+								<Label for="new-password">New password</Label>
+								<Input
+									id="new-password"
+									type="password"
+									bind:value={newPassword}
+									autocomplete="new-password"
+									required
+									minlength={8}
+									maxlength={200}
+								/>
+							</div>
+							<div class="space-y-1.5">
+								<Label for="confirm-password">Confirm new password</Label>
+								<Input
+									id="confirm-password"
+									type="password"
+									bind:value={confirmPassword}
+									autocomplete="new-password"
+									required
+									minlength={8}
+									maxlength={200}
+								/>
+							</div>
+						</div>
+						{#if passwordError}
+							<p class="text-red text-[11px]" role="alert">{passwordError}</p>
+						{/if}
+						<div class="flex justify-end">
+							<Button
+								type="submit"
+								loading={changingPassword}
+								disabled={!currentPassword || newPassword.length < 8 || !confirmPassword}
+							>
+								Update password
+							</Button>
+						</div>
+					</form>
 				</div>
-				<form class="mt-5 space-y-4" onsubmit={changePassword}>
-					<div class="space-y-1.5">
-						<Label for="current-password">Current password</Label>
-						<Input
-							id="current-password"
-							type="password"
-							bind:value={currentPassword}
-							autocomplete="current-password"
-							required
-							maxlength={200}
-						/>
-					</div>
-					<div class="grid gap-4 sm:grid-cols-2">
-						<div class="space-y-1.5">
-							<Label for="new-password">New password</Label>
-							<Input
-								id="new-password"
-								type="password"
-								bind:value={newPassword}
-								autocomplete="new-password"
-								required
-								minlength={8}
-								maxlength={200}
-							/>
-						</div>
-						<div class="space-y-1.5">
-							<Label for="confirm-password">Confirm new password</Label>
-							<Input
-								id="confirm-password"
-								type="password"
-								bind:value={confirmPassword}
-								autocomplete="new-password"
-								required
-								minlength={8}
-								maxlength={200}
-							/>
-						</div>
-					</div>
-					{#if passwordError}
-						<p class="text-red text-[11px]" role="alert">{passwordError}</p>
-					{/if}
-					<div class="flex justify-end">
-						<Button
-							type="submit"
-							loading={changingPassword}
-							disabled={!currentPassword || newPassword.length < 8 || !confirmPassword}
-						>
-							Update password
-						</Button>
-					</div>
-				</form>
 			</div>
-			<p class="text-overlay0 mt-3 text-[10px] leading-5">
-				Use at least 8 characters. API keys and uploader configs keep working, so revoke any
-				unrecognized keys from the API keys tab.
-			</p>
 		</div>
 	{:else if activeTab === 'keys'}
 		<div
@@ -814,7 +831,16 @@
 		>
 			<div class="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 				<div>
-					<h2 class="text-sm font-semibold">Active sessions</h2>
+					<div class="flex flex-wrap items-center gap-2">
+						<h2 class="text-sm font-semibold">Active sessions</h2>
+						{#if !sessionsLoading && !sessionsError}
+							<span
+								class="border-surface1/50 bg-surface0/40 text-overlay0 rounded-full border px-2 py-0.5 text-[8.5px] font-semibold tracking-wide uppercase"
+							>
+								{sessions.length} active
+							</span>
+						{/if}
+					</div>
 					<p class="text-subtext0 mt-1 text-[11px] leading-5">
 						Every browser signed into your account. Revoke anything you do not recognize.
 					</p>
@@ -827,77 +853,137 @@
 				{/if}
 			</div>
 
-			<div class="card overflow-hidden">
-				{#if sessionsLoading}
-					<div class="divide-surface1/30 divide-y">
-						{#each Array(2) as _, index (index)}
-							<div class="flex items-center gap-4 p-4">
-								<div class="skeleton size-9 rounded-lg"></div>
-								<div class="flex-1 space-y-2">
-									<div class="skeleton h-3 w-40 rounded"></div>
-									<div class="skeleton h-2.5 w-56 rounded"></div>
-								</div>
-							</div>
-						{/each}
-					</div>
-				{:else if sessionsError}
-					<div class="p-6 text-center">
-						<p class="text-subtext0 text-xs">{sessionsError}</p>
-						<Button variant="secondary" size="sm" class="mt-3" onclick={() => void loadSessions()}>
-							Try again
-						</Button>
-					</div>
-				{:else if sessions.length === 0}
-					<div class="text-overlay0 p-8 text-center text-xs">No active sessions found.</div>
-				{:else}
-					<ul class="divide-surface1/30 divide-y">
-						{#each sessions as session (session.id)}
-							{@const device = deviceFor(session.userAgent)}
-							{@const DeviceIcon = device.icon}
-							<li class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
-								<div
-									class={cn(
-										'grid size-9 shrink-0 place-items-center rounded-lg border',
-										session.current
-											? 'border-mauve/20 bg-mauve/8 text-mauve'
-											: 'border-surface1/45 bg-surface0/45 text-subtext0',
-									)}
-								>
-									<DeviceIcon class="size-4" aria-hidden="true" />
-								</div>
-								<div class="min-w-0 flex-1">
-									<div class="flex flex-wrap items-center gap-2">
-										<p class="text-text text-xs font-semibold">{device.label}</p>
-										{#if session.current}
-											<span
-												class="border-green/20 bg-green/8 text-green inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[8px] font-semibold tracking-wide uppercase"
-											>
-												<span class="bg-green size-1 rounded-full"></span>
-												This device
-											</span>
-										{/if}
-									</div>
-									<div
-										class="text-overlay0 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px]"
+			<div class="card overflow-hidden" aria-busy={sessionsLoading}>
+				<div class="overflow-x-auto">
+					<table
+						class="w-full min-w-[760px] border-collapse text-left"
+						aria-label="Active sessions"
+					>
+						<thead>
+							<tr
+								class="text-overlay0 border-b border-white/[0.06] text-[9px] tracking-[0.12em] uppercase"
+							>
+								<th scope="col" class="px-4 py-3 font-semibold sm:px-5">Device</th>
+								<th scope="col" class="px-4 py-3 font-semibold">IP address</th>
+								<th scope="col" class="px-4 py-3 font-semibold">Last active</th>
+								<th scope="col" class="px-4 py-3 font-semibold">Expires</th>
+								<th scope="col" class="px-4 py-3 text-right font-semibold sm:px-5">Action</th>
+							</tr>
+						</thead>
+						<tbody class="divide-y divide-white/[0.045]">
+							{#if sessionsLoading}
+								{#each Array(3) as _, index (index)}
+									<tr>
+										<td class="px-4 py-3.5 sm:px-5">
+											<div class="flex items-center gap-3">
+												<div class="skeleton size-9 rounded-lg"></div>
+												<div class="space-y-2">
+													<div class="skeleton h-3 w-28 rounded"></div>
+													<div class="skeleton h-2.5 w-20 rounded"></div>
+												</div>
+											</div>
+										</td>
+										<td class="px-4 py-3.5"><div class="skeleton h-3 w-24 rounded"></div></td>
+										<td class="px-4 py-3.5"><div class="skeleton h-3 w-20 rounded"></div></td>
+										<td class="px-4 py-3.5"><div class="skeleton h-3 w-28 rounded"></div></td>
+										<td class="px-4 py-3.5 text-right sm:px-5">
+											<div class="skeleton ml-auto h-8 w-20 rounded-lg"></div>
+										</td>
+									</tr>
+								{/each}
+							{:else if sessionsError}
+								<tr>
+									<td colspan="5" class="p-6 text-center">
+										<p class="text-subtext0 text-xs">{sessionsError}</p>
+										<Button
+											variant="secondary"
+											size="sm"
+											class="mt-3"
+											onclick={() => void loadSessions()}
+										>
+											Try again
+										</Button>
+									</td>
+								</tr>
+							{:else if sessions.length === 0}
+								<tr>
+									<td colspan="5" class="text-overlay0 p-8 text-center text-xs">
+										No active sessions found.
+									</td>
+								</tr>
+							{:else}
+								{#each sessions as session (session.id)}
+									{@const device = deviceFor(session.userAgent)}
+									{@const DeviceIcon = device.icon}
+									<tr
+										class={cn(
+											'transition-colors hover:bg-white/[0.028]',
+											session.current && 'bg-mauve/[0.025]',
+										)}
 									>
-										<span class="truncate">{session.userAgent ?? 'Unknown browser'}</span>
-										{#if session.ip}<span>{session.ip}</span>{/if}
-										<span>Active {relativeTime(session.lastSeenAt)}</span>
-										<span>Expires {formatDate(session.expiresAt)}</span>
-									</div>
-								</div>
-								<Button
-									variant={session.current ? 'secondary' : 'danger'}
-									size="sm"
-									class="self-start sm:self-auto"
-									onclick={() => (revokeSessionTarget = session)}
-								>
-									{session.current ? 'Sign out' : 'Revoke'}
-								</Button>
-							</li>
-						{/each}
-					</ul>
-				{/if}
+										<td class="px-4 py-3.5 sm:px-5">
+											<div class="flex items-center gap-3">
+												<span
+													class={cn(
+														'grid size-9 shrink-0 place-items-center rounded-lg border',
+														session.current
+															? 'border-mauve/20 bg-mauve/8 text-mauve'
+															: 'border-surface1/45 bg-surface0/45 text-subtext0',
+													)}
+												>
+													<DeviceIcon class="size-4" aria-hidden="true" />
+												</span>
+												<div class="min-w-0">
+													<div class="flex flex-wrap items-center gap-2">
+														<p class="text-text text-xs font-semibold">
+															{device.label}
+														</p>
+														{#if session.current}
+															<span
+																class="border-green/20 bg-green/8 text-green inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[8px] font-semibold tracking-wide uppercase"
+															>
+																<span class="bg-green size-1 rounded-full"></span>
+																This device
+															</span>
+														{/if}
+													</div>
+													<p class="text-overlay0 mt-0.5 text-[9.5px]">
+														{platformFor(session.userAgent)}
+													</p>
+												</div>
+											</div>
+										</td>
+										<td class="px-4 py-3.5">
+											<span class="text-subtext0 font-mono text-[10.5px]">
+												{session.ip ?? 'Unknown'}
+											</span>
+										</td>
+										<td class="px-4 py-3.5">
+											<p class="text-subtext0 text-[11px]">
+												{relativeTime(session.lastSeenAt)}
+											</p>
+										</td>
+										<td class="px-4 py-3.5">
+											<p class="text-subtext0 text-[11px]">
+												{formatDate(session.expiresAt)}
+											</p>
+										</td>
+										<td class="px-4 py-3.5 text-right sm:px-5">
+											<Button
+												variant={session.current ? 'secondary' : 'danger'}
+												size="sm"
+												class="min-w-[72px]"
+												onclick={() => (revokeSessionTarget = session)}
+											>
+												{session.current ? 'Sign out' : 'Revoke'}
+											</Button>
+										</td>
+									</tr>
+								{/each}
+							{/if}
+						</tbody>
+					</table>
+				</div>
 			</div>
 			<p class="text-overlay0 mt-3 text-[10px]">
 				Changing your password signs out every other session. Disabling an account signs out every

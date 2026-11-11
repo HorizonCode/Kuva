@@ -61,11 +61,17 @@ class AuthStore {
 		this.apply(data);
 	}
 
-	async setup(
-		username: string,
-		password: string,
-		instance: InstanceSettingsDTO,
-	): Promise<void> {
+	async changePassword(currentPassword: string, newPassword: string): Promise<number> {
+		const { data, error } = await getApi().api.auth.password.post({
+			currentPassword,
+			newPassword,
+		});
+		if (error || !data) throw new Error(apiErrorMessage(error, 'Could not change your password.'));
+		if (this.user) this.user = { ...this.user, mustChangePassword: false };
+		return data.revoked;
+	}
+
+	async setup(username: string, password: string, instance: InstanceSettingsDTO): Promise<void> {
 		const { data, error } = await getApi().api.setup.post({ username, password, instance });
 		if (error || !data) throw new Error(apiErrorMessage(error, 'Setup failed.'));
 		this.apply(data);

@@ -399,7 +399,7 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
 				const passwordHash = await hashPassword(body.newPassword);
 				await db
 					.update(users)
-					.set({ passwordHash, updatedAt: new Date() })
+					.set({ passwordHash, mustChangePassword: false, updatedAt: new Date() })
 					.where(eq(users.id, user.id));
 				const revoked = await revokeOtherSessions(user.id, session.id);
 				for (const row of revoked) {

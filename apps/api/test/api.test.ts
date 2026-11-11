@@ -14,7 +14,9 @@ import sharp from 'sharp';
 import type {
 	AdminActivityResponse,
 	AdminSystemDTO,
+	AdminUserDTO,
 	ApiKeyCreateResponse,
+	AuthResponse,
 	InstanceSettingsDTO,
 	InvitationCreateResponse,
 	InvitationListResponse,
@@ -492,6 +494,49 @@ describe('account security', () => {
 		);
 	}, 30_000);
 
+	test('requires an admin-created user to replace their temporary password', async () => {
+		const admin = await createUser('temporary-admin', 'admin');
+		const adminCookie = await login('temporary-admin', admin.password);
+		const temporaryPassword = 'kuva-temporary-password';
+
+		const createdResponse = await fetch(`${baseUrl}/api/admin/users`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json', cookie: adminCookie },
+			body: JSON.stringify({
+				username: 'temporary-user',
+				password: temporaryPassword,
+				role: 'user',
+			}),
+		});
+		expect(createdResponse.status).toBe(201);
+		const created = (await createdResponse.json()) as AdminUserDTO;
+		expect(created.mustChangePassword).toBe(true);
+
+		const userCookie = await login('temporary-user', temporaryPassword);
+		const me = await fetch(`${baseUrl}/api/auth/me`, { headers: { cookie: userCookie } });
+		expect(me.status).toBe(200);
+		expect(((await me.json()) as AuthResponse).user.mustChangePassword).toBe(true);
+
+		const blocked = await fetch(`${baseUrl}/api/uploads`, { headers: { cookie: userCookie } });
+		expect(blocked.status).toBe(403);
+		expect(await blocked.text()).toContain('Choose a new password before continuing.');
+
+		const changed = await fetch(`${baseUrl}/api/auth/password`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json', cookie: userCookie },
+			body: JSON.stringify({
+				currentPassword: temporaryPassword,
+				newPassword: 'kuva-permanent-password',
+			}),
+		});
+		expect(changed.status).toBe(200);
+
+		const after = await fetch(`${baseUrl}/api/uploads`, { headers: { cookie: userCookie } });
+		expect(after.status).toBe(200);
+		const meAfter = await fetch(`${baseUrl}/api/auth/me`, { headers: { cookie: userCookie } });
+		expect(((await meAfter.json()) as AuthResponse).user.mustChangePassword).toBe(false);
+	}, 30_000);
+
 	test('enforces API key scopes and expiry', async () => {
 		const user = await createUser('scoped-key');
 		const cookie = await login('scoped-key', user.password);
@@ -596,6 +641,20 @@ describe('trash', () => {
 		expect(trashFirst.status).toBe(200);
 		expect((await fetch(first.upload.url)).status).toBe(404);
 
+		const preview = await fetch(`${baseUrl}/api/uploads/${first.upload.id}/preview`, {
+			headers,
+		});
+		expect(preview.status).toBe(200);
+		expect(preview.headers.get('content-type')).toBe('image/png');
+		expect((await preview.arrayBuffer()).byteLength).toBeGreaterThan(0);
+
+		const thumbnail = await fetch(`${baseUrl}/api/uploads/${first.upload.id}/preview?thumb=1`, {
+			headers,
+		});
+		expect(thumbnail.status).toBe(200);
+		expect(thumbnail.headers.get('content-type')).toBe('image/webp');
+		expect((await fetch(`${baseUrl}/api/uploads/${first.upload.id}/preview`)).status).toBe(401);
+
 		const trashListResponse = await fetch(`${baseUrl}/api/uploads?trash=true`, { headers });
 		expect(trashListResponse.status).toBe(200);
 		const trashList = (await trashListResponse.json()) as UploadListResponse;
@@ -635,6 +694,40 @@ describe('trash', () => {
 		const [finalUser] = await db.select().from(users).where(eq(users.id, user.id));
 		expect(Number(finalUser?.storageUsedBytes)).toBe(0);
 	}, 30_000);
+
+	test('previews trashed text and file content', async () => {
+		const user = await createUser('trash-preview-files');
+		const headers = { 'X-API-Key': user.secret };
+
+		const textResponse = await uploadText(user.secret, 'deleted but still readable');
+		const fileResponse = await uploadFile(user.secret, 'trashed-notes.txt', 'file preview content');
+		expect(textResponse.status).toBe(201);
+		expect(fileResponse.status).toBe(201);
+		const textUpload = (await textResponse.json()) as UploadResponse;
+		const fileUpload = (await fileResponse.json()) as UploadResponse;
+
+		for (const uploadId of [textUpload.upload.id, fileUpload.upload.id]) {
+			const trashed = await fetch(`${baseUrl}/api/uploads/${uploadId}`, {
+				method: 'DELETE',
+				headers,
+			});
+			expect(trashed.status).toBe(200);
+		}
+
+		const textPreview = await fetch(`${baseUrl}/api/uploads/${textUpload.upload.id}/preview`, {
+			headers,
+		});
+		expect(textPreview.status).toBe(200);
+		expect(textPreview.headers.get('content-type')).toContain('text/plain');
+		expect(await textPreview.text()).toBe('deleted but still readable');
+
+		const filePreview = await fetch(`${baseUrl}/api/uploads/${fileUpload.upload.id}/preview`, {
+			headers,
+		});
+		expect(filePreview.status).toBe(200);
+		expect(filePreview.headers.get('content-type')).toContain('text/plain');
+		expect(await filePreview.text()).toBe('file preview content');
+	}, 15_000);
 });
 
 describe('sharex destinations', () => {

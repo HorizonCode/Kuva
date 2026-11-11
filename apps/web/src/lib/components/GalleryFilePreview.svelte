@@ -8,14 +8,14 @@
 	import { galleryFilePreviewKind, TEXT_FILE_PREVIEW_MAX_BYTES } from '$lib/file-preview';
 	import { viewerPath } from '$lib/upload-links';
 
-	let { upload }: { upload: UploadDTO } = $props();
+	let { upload, rawSrc: rawSrcProp }: { upload: UploadDTO; rawSrc?: string } = $props();
 
 	type ArchiveRootFolder = { type: 'folder'; name: string; fileCount: number };
 	type ArchiveRootFile = { type: 'file'; entry: ArchivePreviewDTO['entries'][number] };
 	type ArchiveRootRow = ArchiveRootFolder | ArchiveRootFile;
 
 	const previewKind = $derived(galleryFilePreviewKind(upload));
-	const rawSrc = $derived(`${viewerPath(upload)}/raw`);
+	const rawSrc = $derived(rawSrcProp ?? `${viewerPath(upload)}/raw`);
 	const archiveRootRows = $derived.by(() => buildArchiveRootRows(archivePreview?.entries ?? []));
 	const archiveVisibleRows = $derived(archiveRootRows.slice(0, 5));
 

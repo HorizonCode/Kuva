@@ -9,8 +9,9 @@ import {
 	type UploadSource,
 } from '@kuva/shared';
 import { Elysia, t } from 'elysia';
-import { config } from '@kuva/lib';
+import { config, readOriginalFile, readThumbnailFile } from '@kuva/lib';
 import {
+	assertPasswordChangeComplete,
 	authenticateSession,
 	authenticateUpload,
 	readSessionTokenFromRequest,
@@ -316,6 +317,54 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 				params: t.Object({ id: t.String() }),
 			},
 		)
+		.get(
+			'/api/uploads/:id/preview',
+			async ({ user, params, request, apiKeyScopes }) => {
+				requireScope(apiKeyScopes, 'read');
+				const row = await findUploadById(params.id);
+				if (!row || !row.deletedAt) throw notFound('Trashed upload not found.');
+				if (user.role !== 'admin' && row.userId !== user.id) throw forbidden();
+				if (row.status !== 'ready' || row.kind === 'link') {
+					return new Response('Preview is not available.', { status: 404 });
+				}
+				if (row.passwordHash || row.deleteOnRead) {
+					return new Response('Preview is locked.', { status: 401 });
+				}
+
+				const headers = {
+					'cache-control': 'private, no-store',
+					'content-disposition': `inline; filename*=UTF-8''${encodeURIComponent(row.originalName)}`,
+					'content-security-policy': "default-src 'none'; sandbox",
+					'x-content-type-options': 'nosniff',
+				};
+
+				if (row.kind === 'text') {
+					return new Response(row.textContent ?? '', {
+						headers: { ...headers, 'content-type': 'text/plain; charset=utf-8' },
+					});
+				}
+
+				if (row.kind === 'image' && new URL(request.url).searchParams.get('thumb') === '1') {
+					const thumbnail = await readThumbnailFile(row.shortId);
+					if (thumbnail) {
+						return new Response(thumbnail, {
+							headers: { ...headers, 'content-type': 'image/webp' },
+						});
+					}
+				}
+
+				const file = await readOriginalFile(row.shortId, row.extension);
+				if (!file) return new Response('Preview is not available.', { status: 404 });
+				return new Response(file, {
+					headers: { ...headers, 'content-type': row.mimeType || 'application/octet-stream' },
+				});
+			},
+			{
+				kuvaUploadAuth: true,
+				detail: { tags: ['Uploads'], summary: 'Preview a trashed upload' },
+				params: t.Object({ id: t.String() }),
+			},
+		)
 		.patch(
 			'/api/uploads/:id',
 			async ({ user, params, body, apiKeyScopes }) => {
@@ -554,6 +603,7 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 				if (!session) {
 					throw new ApiError(401, 'Provide a delete token or sign in.', 'unauthorized');
 				}
+				assertPasswordChangeComplete(session.user);
 				const deleted = await trashUploadForActor(params.id, session.user, deps);
 				return { ok: true, id: deleted.id };
 			},

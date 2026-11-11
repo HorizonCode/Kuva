@@ -1,11 +1,13 @@
 <script lang="ts">
-	import { Check, Copy, ExternalLink, FileImage, FileText, X } from '@lucide/svelte';
+	import { Check, Copy, ExternalLink, FileImage, FileText, Settings2, X } from '@lucide/svelte';
 	import { formatBytes, type UploadDTO } from '@kuva/shared';
 	import { gallery, type UploadTask } from '$lib/realtime/gallery.svelte';
 	import { viewerPath } from '$lib/upload-links';
 	import { cn } from '$lib/utils';
 	import { Progress } from '$lib/components/ui/progress';
 	import ProgressRing from './ProgressRing.svelte';
+
+	let { onmanageshare }: { onmanageshare?: (upload: UploadDTO) => void } = $props();
 
 	const finishedCount = $derived(
 		gallery.tasks.filter((task) => task.status === 'done' || task.status === 'error').length,
@@ -160,6 +162,16 @@
 								<Copy class="size-3" aria-hidden="true" />
 								Copy link
 							</button>
+							{#if onmanageshare}
+								<button
+									type="button"
+									class="text-subtext0 hover:text-text inline-flex items-center gap-1 text-[10px] font-medium transition-colors"
+									onclick={() => onmanageshare?.(upload)}
+								>
+									<Settings2 class="size-3" aria-hidden="true" />
+									Share settings
+								</button>
+							{/if}
 							<a
 								href={viewerPath(upload)}
 								class="text-subtext0 hover:text-text inline-flex items-center gap-1 text-[10px] font-medium transition-colors"

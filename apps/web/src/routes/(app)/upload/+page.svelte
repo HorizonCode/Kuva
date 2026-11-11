@@ -14,15 +14,17 @@
 		KeyRound,
 		Link2,
 		Lock,
+		Settings2,
 		ShieldCheck,
 		Sparkles,
 		Timer,
 		Zap,
 	} from '@lucide/svelte';
-	import { MAX_DOWNLOAD_LIMIT, formatBytes, relativeTime } from '@kuva/shared';
+	import { MAX_DOWNLOAD_LIMIT, formatBytes, relativeTime, type UploadDTO } from '@kuva/shared';
 	import Button from '$lib/components/Button.svelte';
 	import CodeEditor from '@kuva/code-editor/CodeEditor.svelte';
 	import CodeLanguageSelect from '$lib/components/CodeLanguageSelect.svelte';
+	import ManageShareDialog from '$lib/components/ManageShareDialog.svelte';
 	import PageHeader from '$lib/components/PageHeader.svelte';
 	import QuotaBar from '$lib/components/QuotaBar.svelte';
 	import UploadDropzone from '$lib/components/UploadDropzone.svelte';
@@ -30,6 +32,7 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button as UiButton } from '$lib/components/ui/button';
 	import { Checkbox } from '$lib/components/ui/checkbox';
+	import * as Dialog from '$lib/components/ui/dialog';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
 	import { detectCodeLanguage, languageName, type CodeLanguage } from '@kuva/code-editor';
@@ -56,6 +59,8 @@
 	let downloadLimitEnabled = $state(false);
 	let maxDownloads = $state('10');
 	let previewDisabled = $state(false);
+	let shareDefaultsOpen = $state(false);
+	let manageTarget = $state<UploadDTO | null>(null);
 
 	const modes: Array<{ id: Mode; label: string; icon: typeof ImageIcon; hint: string }> = [
 		{
@@ -535,211 +540,277 @@
 		</div>
 	</section>
 
+	<section
+		class="card mt-4 flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5"
+		aria-labelledby="share-settings-summary-title"
+	>
+		<div class="flex min-w-0 items-center gap-3">
+			<span
+				class="border-mauve/15 bg-mauve/[0.06] text-mauve grid size-10 shrink-0 place-items-center rounded-xl border"
+			>
+				<Settings2 class="size-4" aria-hidden="true" />
+			</span>
+			<div class="min-w-0">
+				<div class="flex flex-wrap items-center gap-2">
+					<h2
+						id="share-settings-summary-title"
+						class="text-text text-[12.5px] font-semibold tracking-[-0.02em]"
+					>
+						Share settings
+					</h2>
+					<Badge variant="secondary">
+						{activeShareCount > 0 ? `${activeShareCount} active` : 'No defaults'}
+					</Badge>
+				</div>
+				<p class="text-overlay0 mt-1 text-[10px] leading-5">
+					Defaults for new uploads. Each uploaded file can be adjusted separately.
+				</p>
+			</div>
+		</div>
+		<UiButton
+			variant="secondary"
+			size="sm"
+			class="w-full shrink-0 sm:w-auto"
+			onclick={() => (shareDefaultsOpen = true)}
+		>
+			<Settings2 class="size-3.5" aria-hidden="true" />
+			Edit share settings
+		</UiButton>
+	</section>
+
 	{#if gallery.tasks.length > 0}
-		<UploadQueue />
+		<UploadQueue onmanageshare={(upload) => (manageTarget = upload)} />
 	{/if}
 
-	<div class="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
-		<section class="card overflow-hidden" aria-labelledby="share-settings-title">
-			<div class="flex items-start justify-between gap-3 border-b border-white/[0.055] p-4 sm:p-5">
-				<div class="flex items-start gap-3">
-					<span
-						class="border-mauve/15 bg-mauve/[0.06] text-mauve grid size-9 shrink-0 place-items-center rounded-xl border"
-					>
-						<Lock class="size-4" aria-hidden="true" />
-					</span>
-					<div>
-						<h2 id="share-settings-title" class="text-[13px] font-semibold tracking-[-0.02em]">
-							Share settings
-						</h2>
-						<p class="text-overlay0 mt-1 text-[10.5px] leading-5">
-							Optional controls applied to every item in this batch.
-						</p>
-					</div>
-				</div>
-				<Badge variant="secondary">
-					{activeShareCount > 0 ? `${activeShareCount} enabled` : 'Optional'}
-				</Badge>
-			</div>
-
-			<div class="divide-y divide-white/[0.045]">
-				<div class="flex items-start gap-3 p-4 sm:px-5">
-					<Checkbox
-						id="protect-share"
-						checked={protect}
-						onCheckedChange={(checked) => toggleProtection(checked === true)}
-						class="mt-0.5"
-						aria-describedby="protect-share-help"
-					/>
-					<div class="min-w-0 flex-1">
-						<Label for="protect-share" class="flex items-center gap-1.5 text-[11.5px] font-medium">
-							<Lock class="text-mauve size-3.5" aria-hidden="true" />
-							Password protect
-						</Label>
-						<p id="protect-share-help" class="text-overlay0 mt-1 text-[10px] leading-5">
-							Content is encrypted server-side with AES-256-GCM. Viewers need the password to
-							decrypt it.
-						</p>
-						{#if protect}
-							<div class="mt-3 space-y-1.5">
-								<Label for="share-password" class="sr-only">Share password</Label>
-								<Input
-									id="share-password"
-									type="password"
-									bind:value={sharePassword}
-									autocomplete="new-password"
-									placeholder="At least 8 characters"
-									maxlength={200}
-									aria-invalid={sharePassword.length > 0 && !passwordValid}
-								/>
-								{#if sharePassword.length > 0 && !passwordValid}
-									<p class="text-red text-[10px]">Use at least 8 characters.</p>
-								{:else}
-									<p class="text-overlay0 text-[10px]">
-										Share the password separately — it is never stored in plain text.
-									</p>
-								{/if}
-							</div>
-						{/if}
-					</div>
-				</div>
-
-				<div class="flex items-start gap-3 p-4 sm:px-5">
-					<Checkbox
-						id="delete-on-read"
-						checked={deleteOnRead}
-						onCheckedChange={(checked) => (deleteOnRead = checked === true)}
-						class="mt-0.5"
-						aria-describedby="delete-on-read-help"
-					/>
-					<div>
-						<Label for="delete-on-read" class="flex items-center gap-1.5 text-[11.5px] font-medium">
-							<Timer class="text-yellow size-3.5" aria-hidden="true" />
-							Delete after first read
-						</Label>
-						<p id="delete-on-read-help" class="text-overlay0 mt-1 text-[10px] leading-5">
-							One-time share: the upload is removed the moment it is opened or downloaded, and every
-							link stops working.
-						</p>
-					</div>
-				</div>
-
-				<div class="flex items-start gap-3 p-4 sm:px-5">
-					<Checkbox
-						id="download-limit"
-						checked={downloadLimitEnabled}
-						onCheckedChange={(checked) => toggleDownloadLimit(checked === true)}
-						class="mt-0.5"
-						aria-describedby="download-limit-help"
-					/>
-					<div class="min-w-0 flex-1">
-						<Label for="download-limit" class="flex items-center gap-1.5 text-[11.5px] font-medium">
-							<Download class="text-lavender size-3.5" aria-hidden="true" />
-							Download limit
-						</Label>
-						<p id="download-limit-help" class="text-overlay0 mt-1 text-[10px] leading-5">
-							Stop serving this share after a number of downloads. The upload stays in your gallery
-							until you delete it.
-						</p>
-						{#if downloadLimitEnabled}
-							<div class="mt-3 space-y-1.5">
-								<Label for="share-max-downloads" class="sr-only">Maximum downloads</Label>
-								<Input
-									id="share-max-downloads"
-									type="text"
-									inputmode="numeric"
-									bind:value={maxDownloads}
-									maxlength={7}
-									aria-invalid={!downloadLimitValid}
-								/>
-								{#if !downloadLimitValid}
-									<p class="text-red text-[10px]">
-										Use a whole number from 1 to {MAX_DOWNLOAD_LIMIT}.
-									</p>
-								{:else}
-									<p class="text-overlay0 text-[10px]">
-										Images, files and pastes count each raw download. Links do not have downloads.
-									</p>
-								{/if}
-							</div>
-						{/if}
-					</div>
-				</div>
-
-				<div class="flex items-start gap-3 p-4 sm:px-5">
-					<Checkbox
-						id="disable-preview"
-						checked={previewDisabled}
-						onCheckedChange={(checked) => (previewDisabled = checked === true)}
-						class="mt-0.5"
-						aria-describedby="disable-preview-help"
-					/>
-					<div>
-						<Label
-							for="disable-preview"
-							class="flex items-center gap-1.5 text-[11.5px] font-medium"
-						>
-							<EyeOff class="text-peach size-3.5" aria-hidden="true" />
-							Disable previews
-						</Label>
-						<p id="disable-preview-help" class="text-overlay0 mt-1 text-[10px] leading-5">
-							{previewDescription} Password and expiry still apply.
-						</p>
-					</div>
-				</div>
-
-				<div class="flex items-start gap-3 p-4 sm:px-5">
-					<Checkbox
-						id="expire-share"
-						checked={expireEnabled}
-						onCheckedChange={(checked) => toggleExpiry(checked === true)}
-						class="mt-0.5"
-						aria-describedby="expire-share-help"
-					/>
-					<div class="min-w-0 flex-1">
-						<Label for="expire-share" class="flex items-center gap-1.5 text-[11.5px] font-medium">
-							<CalendarClock class="text-lavender size-3.5" aria-hidden="true" />
-							Expire share
-						</Label>
-						<p id="expire-share-help" class="text-overlay0 mt-1 text-[10px] leading-5">
-							Public links stop working at this date and time. The upload stays in your gallery.
-						</p>
-						{#if expireEnabled}
-							<div class="mt-3 space-y-1.5">
-								<Label for="share-expiry" class="sr-only">Expiry date and time</Label>
-								<Input
-									id="share-expiry"
-									type="datetime-local"
-									bind:value={expiresAt}
-									min={minExpiry}
-									aria-invalid={expiresAt !== '' && !expiryValid}
-								/>
-								{#if expiresAt === ''}
-									<p class="text-overlay0 text-[10px]">
-										Choose when this share should stop working.
-									</p>
-								{:else if !expiryValid}
-									<p class="text-red text-[10px]">Pick a date and time in the future.</p>
-								{:else}
-									<p class="text-overlay0 text-[10px]">
-										Expiry is enforced by the server on every public link.
-									</p>
-								{/if}
-							</div>
-						{/if}
-					</div>
-				</div>
-			</div>
-
-			<div
-				class="text-overlay0 flex items-center gap-2 border-t border-white/[0.045] px-4 py-3 text-[9.5px] sm:px-5"
+	<div class="mt-4">
+		<Dialog.Root bind:open={shareDefaultsOpen}>
+			<Dialog.Content
+				showCloseButton={false}
+				class="max-h-[min(90dvh,820px)] w-[calc(100%-1.5rem)] overflow-y-auto p-0 sm:max-w-xl"
 			>
-				<ShieldCheck class="text-green size-3 shrink-0" aria-hidden="true" />
-				Settings stay active for every upload made from this page.
-			</div>
-		</section>
+				<div
+					class="flex items-start justify-between gap-3 border-b border-white/[0.055] p-4 sm:p-5"
+				>
+					<div class="flex items-start gap-3">
+						<span
+							class="border-mauve/15 bg-mauve/[0.06] text-mauve grid size-9 shrink-0 place-items-center rounded-xl border"
+						>
+							<Lock class="size-4" aria-hidden="true" />
+						</span>
+						<div class="min-w-0">
+							<Dialog.Title
+								id="share-settings-title"
+								class="text-[15px] font-semibold tracking-[-0.02em]"
+							>
+								Share settings
+							</Dialog.Title>
+							<Dialog.Description class="text-overlay0 mt-1 text-[10.5px] leading-5">
+								Applied to new uploads while enabled. Fine-tune each file after it uploads.
+							</Dialog.Description>
+						</div>
+					</div>
+					<Badge variant="secondary">
+						{activeShareCount > 0 ? `${activeShareCount} active` : 'No defaults'}
+					</Badge>
+				</div>
 
-		<div class="space-y-4">
+				<div class="divide-y divide-white/[0.045]">
+					<div class="flex items-start gap-3 p-4 sm:px-5">
+						<Checkbox
+							id="protect-share"
+							checked={protect}
+							onCheckedChange={(checked) => toggleProtection(checked === true)}
+							class="mt-0.5"
+							aria-describedby="protect-share-help"
+						/>
+						<div class="min-w-0 flex-1">
+							<Label
+								for="protect-share"
+								class="flex items-center gap-1.5 text-[11.5px] font-medium"
+							>
+								<Lock class="text-mauve size-3.5" aria-hidden="true" />
+								Password protect
+							</Label>
+							<p id="protect-share-help" class="text-overlay0 mt-1 text-[10px] leading-5">
+								Content is encrypted server-side with AES-256-GCM. Viewers need the password to
+								decrypt it.
+							</p>
+							{#if protect}
+								<div class="mt-3 space-y-1.5">
+									<Label for="share-password" class="sr-only">Share password</Label>
+									<Input
+										id="share-password"
+										type="password"
+										bind:value={sharePassword}
+										autocomplete="new-password"
+										placeholder="At least 8 characters"
+										maxlength={200}
+										aria-invalid={sharePassword.length > 0 && !passwordValid}
+									/>
+									{#if sharePassword.length > 0 && !passwordValid}
+										<p class="text-red text-[10px]">Use at least 8 characters.</p>
+									{:else}
+										<p class="text-overlay0 text-[10px]">
+											Share the password separately — it is never stored in plain text.
+										</p>
+									{/if}
+								</div>
+							{/if}
+						</div>
+					</div>
+
+					<div class="flex items-start gap-3 p-4 sm:px-5">
+						<Checkbox
+							id="delete-on-read"
+							checked={deleteOnRead}
+							onCheckedChange={(checked) => (deleteOnRead = checked === true)}
+							class="mt-0.5"
+							aria-describedby="delete-on-read-help"
+						/>
+						<div>
+							<Label
+								for="delete-on-read"
+								class="flex items-center gap-1.5 text-[11.5px] font-medium"
+							>
+								<Timer class="text-yellow size-3.5" aria-hidden="true" />
+								Delete after first read
+							</Label>
+							<p id="delete-on-read-help" class="text-overlay0 mt-1 text-[10px] leading-5">
+								One-time share: the upload is removed the moment it is opened or downloaded, and
+								every link stops working.
+							</p>
+						</div>
+					</div>
+
+					<div class="flex items-start gap-3 p-4 sm:px-5">
+						<Checkbox
+							id="download-limit"
+							checked={downloadLimitEnabled}
+							onCheckedChange={(checked) => toggleDownloadLimit(checked === true)}
+							class="mt-0.5"
+							aria-describedby="download-limit-help"
+						/>
+						<div class="min-w-0 flex-1">
+							<Label
+								for="download-limit"
+								class="flex items-center gap-1.5 text-[11.5px] font-medium"
+							>
+								<Download class="text-lavender size-3.5" aria-hidden="true" />
+								Download limit
+							</Label>
+							<p id="download-limit-help" class="text-overlay0 mt-1 text-[10px] leading-5">
+								Stop serving this share after a number of downloads. The upload stays in your
+								gallery until you delete it.
+							</p>
+							{#if downloadLimitEnabled}
+								<div class="mt-3 space-y-1.5">
+									<Label for="share-max-downloads" class="sr-only">Maximum downloads</Label>
+									<Input
+										id="share-max-downloads"
+										type="text"
+										inputmode="numeric"
+										bind:value={maxDownloads}
+										maxlength={7}
+										aria-invalid={!downloadLimitValid}
+									/>
+									{#if !downloadLimitValid}
+										<p class="text-red text-[10px]">
+											Use a whole number from 1 to {MAX_DOWNLOAD_LIMIT}.
+										</p>
+									{:else}
+										<p class="text-overlay0 text-[10px]">
+											Images, files and pastes count each raw download. Links do not have downloads.
+										</p>
+									{/if}
+								</div>
+							{/if}
+						</div>
+					</div>
+
+					<div class="flex items-start gap-3 p-4 sm:px-5">
+						<Checkbox
+							id="disable-preview"
+							checked={previewDisabled}
+							onCheckedChange={(checked) => (previewDisabled = checked === true)}
+							class="mt-0.5"
+							aria-describedby="disable-preview-help"
+						/>
+						<div>
+							<Label
+								for="disable-preview"
+								class="flex items-center gap-1.5 text-[11.5px] font-medium"
+							>
+								<EyeOff class="text-peach size-3.5" aria-hidden="true" />
+								Disable previews
+							</Label>
+							<p id="disable-preview-help" class="text-overlay0 mt-1 text-[10px] leading-5">
+								{previewDescription} Password and expiry still apply.
+							</p>
+						</div>
+					</div>
+
+					<div class="flex items-start gap-3 p-4 sm:px-5">
+						<Checkbox
+							id="expire-share"
+							checked={expireEnabled}
+							onCheckedChange={(checked) => toggleExpiry(checked === true)}
+							class="mt-0.5"
+							aria-describedby="expire-share-help"
+						/>
+						<div class="min-w-0 flex-1">
+							<Label for="expire-share" class="flex items-center gap-1.5 text-[11.5px] font-medium">
+								<CalendarClock class="text-lavender size-3.5" aria-hidden="true" />
+								Expire share
+							</Label>
+							<p id="expire-share-help" class="text-overlay0 mt-1 text-[10px] leading-5">
+								Public links stop working at this date and time. The upload stays in your gallery.
+							</p>
+							{#if expireEnabled}
+								<div class="mt-3 space-y-1.5">
+									<Label for="share-expiry" class="sr-only">Expiry date and time</Label>
+									<Input
+										id="share-expiry"
+										type="datetime-local"
+										bind:value={expiresAt}
+										min={minExpiry}
+										aria-invalid={expiresAt !== '' && !expiryValid}
+									/>
+									{#if expiresAt === ''}
+										<p class="text-overlay0 text-[10px]">
+											Choose when this share should stop working.
+										</p>
+									{:else if !expiryValid}
+										<p class="text-red text-[10px]">Pick a date and time in the future.</p>
+									{:else}
+										<p class="text-overlay0 text-[10px]">
+											Expiry is enforced by the server on every public link.
+										</p>
+									{/if}
+								</div>
+							{/if}
+						</div>
+					</div>
+				</div>
+				<Dialog.Footer
+					class="text-overlay0 flex flex-row items-center justify-between gap-3 border-t border-white/[0.045] px-4 py-3 text-[9.5px] sm:px-5"
+				>
+					<span class="flex items-center gap-2">
+						<ShieldCheck class="text-green size-3 shrink-0" aria-hidden="true" />
+						Applied to new uploads only.
+					</span>
+					<UiButton
+						variant="default"
+						size="sm"
+						class="h-7 px-3 text-[10px]"
+						onclick={() => (shareDefaultsOpen = false)}
+					>
+						Done
+					</UiButton>
+				</Dialog.Footer>
+			</Dialog.Content>
+		</Dialog.Root>
+
+		<div class="grid gap-4 sm:grid-cols-2">
 			<section class="card p-4 sm:p-5" aria-labelledby="storage-title">
 				<div class="flex items-center justify-between gap-3">
 					<div class="flex items-center gap-2.5">
@@ -823,10 +894,10 @@
 					{#each recent as upload (upload.id)}
 						{@const meta = kindMeta[upload.kind]}
 						{@const Icon = meta.icon}
-						<li>
+						<li class="group flex items-center gap-1 px-2">
 							<a
 								href={viewerPath(upload)}
-								class="group flex items-center gap-3 px-4 py-3 transition-colors hover:bg-white/[0.025]"
+								class="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-3 transition-colors hover:bg-white/[0.025]"
 							>
 								<div
 									class="bg-crust relative grid size-10 shrink-0 place-items-center overflow-hidden rounded-lg border border-white/[0.07]"
@@ -867,6 +938,16 @@
 									/>
 								</div>
 							</a>
+							<UiButton
+								variant="ghost"
+								size="icon-sm"
+								class="text-overlay0 hover:text-text mr-1 shrink-0"
+								aria-label={`Share settings for ${upload.name}`}
+								title="Share settings"
+								onclick={() => (manageTarget = upload)}
+							>
+								<Settings2 class="size-3.5" />
+							</UiButton>
 						</li>
 					{/each}
 				</ul>
@@ -890,4 +971,10 @@
 			Share link and deletion URL included
 		</span>
 	</div>
+
+	<ManageShareDialog
+		open={manageTarget !== null}
+		target={manageTarget}
+		onclose={() => (manageTarget = null)}
+	/>
 </div>

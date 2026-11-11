@@ -47,6 +47,12 @@ export function validatePassword(value: string): string {
 	return value;
 }
 
+export function assertPasswordChangeComplete(user: Pick<UserRow, 'mustChangePassword'>): void {
+	if (user.mustChangePassword) {
+		throw new ApiError(403, 'Choose a new password before continuing.', 'password_change_required');
+	}
+}
+
 export function hashToken(value: string): string {
 	return new Bun.CryptoHasher('sha256').update(`${config.sessionSecret}:${value}`).digest('hex');
 }
@@ -271,10 +277,14 @@ export async function authenticateUpload(
 ): Promise<{ user: UserRow; method: 'session' | 'api_key'; scopes: ApiKeyScope[] }> {
 	const apiKey = await authenticateApiKey(request.headers);
 	if (apiKey) {
+		assertPasswordChangeComplete(apiKey.user);
 		return { user: apiKey.user, method: 'api_key', scopes: apiKeyScopes(apiKey.key) };
 	}
 	const session = await authenticateSession(cookieToken);
-	if (session) return { user: session.user, method: 'session', scopes: [...API_KEY_SCOPES] };
+	if (session) {
+		assertPasswordChangeComplete(session.user);
+		return { user: session.user, method: 'session', scopes: [...API_KEY_SCOPES] };
+	}
 	throw unauthorized('Provide a valid API key or sign in.');
 }
 
