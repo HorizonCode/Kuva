@@ -22,6 +22,7 @@ import type {
 	InvitationListResponse,
 	PublicShareDTO,
 	RealtimeEvent,
+	SessionDTO,
 	SharexResponse,
 	UploadDTO,
 	UploadListResponse,
@@ -130,11 +131,15 @@ async function createUser(
 	return { id: user.id, secret, password };
 }
 
-async function login(username: string, password: string): Promise<string> {
+async function login(
+	username: string,
+	password: string,
+	headers: Record<string, string> = {},
+): Promise<string> {
 	const captcha = await captchaProof();
 	const response = await fetch(`${baseUrl}/api/auth/login`, {
 		method: 'POST',
-		headers: { 'content-type': 'application/json' },
+		headers: { 'content-type': 'application/json', ...headers },
 		body: JSON.stringify({ username, password, ...captcha }),
 	});
 	if (!response.ok) throw new Error(`Login failed: ${response.status} ${await response.text()}`);
@@ -493,6 +498,21 @@ describe('account security', () => {
 			200,
 		);
 	}, 30_000);
+
+	test('uses the Cloudflare client IP first when recording sessions', async () => {
+		const user = await createUser('cloudflare-ip');
+		const cookie = await login('cloudflare-ip', user.password, {
+			'cf-connecting-ip': '203.0.113.42',
+			'x-forwarded-for': '198.51.100.7, 10.0.0.4',
+			'x-real-ip': '192.0.2.8',
+		});
+
+		const response = await fetch(`${baseUrl}/api/auth/sessions`, { headers: { cookie } });
+		expect(response.status).toBe(200);
+		const body = (await response.json()) as { sessions: SessionDTO[] };
+		expect(body.sessions).toHaveLength(1);
+		expect(body.sessions[0]?.ip).toBe('203.0.113.42');
+	}, 15_000);
 
 	test('requires an admin-created user to replace their temporary password', async () => {
 		const admin = await createUser('temporary-admin', 'admin');
