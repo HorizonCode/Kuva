@@ -35,7 +35,13 @@ const signals = collectCaptchaSignals({
 
 The browser also computes an Argon2id proof through `hash-wasm`'s WebAssembly module, bound to the signed challenge. The verifier recomputes the same 8 MiB, two-pass hash, so a solved challenge must include a valid WASM proof. This is a memory-hard check, not proof that the client is human.
 
-Challenges are bound to a purpose (`login`, `invitation` or `register`), so a proof minted for one flow cannot be replayed on another. The verifier computes a local 0–1 human-confidence score from canvas/WebGL rendering, environment sanity, pointer/keyboard events, timing and automation flags. A score below `CAPTCHA_VISUAL_THRESHOLD` (0.5) triggers a signed visual fallback: the challenge response includes an SVG with a star, and the proof must include a click within the star's hit area. A low-confidence result therefore does not fail automatically; it gets one visual check instead.
+Challenges are bound to a purpose (`login`, `invitation` or `register`), so a proof minted for one flow cannot be replayed on another. The verifier computes a local 0–1 human-confidence score from canvas/WebGL rendering, environment sanity, pointer/keyboard events, timing and automation flags. A score below `CAPTCHA_VISUAL_THRESHOLD` (0.5) triggers a signed visual fallback chosen at random: click the star, click the named-color circle, or click the shape that is different. The proof must include a click within the signed target's hit area. A low-confidence result therefore does not fail automatically; it gets one visual check instead.
+
+Visual variants are randomized from `star`, `color-match` and `odd-shape`. Pass `visualVariants` to restrict the set:
+
+```ts
+const captcha = new CaptchaVerifier(secret, { visualVariants: ['star', 'odd-shape'] });
+```
 
 The verifier still rejects a challenge submitted less than 250 ms after it was issued, independent of the elapsed time the client claims, and every challenge is signed and single-use. The browser signals and visual answer are lightweight friction, not a trusted hardware attestation, so keep server-side rate limits in place.
 

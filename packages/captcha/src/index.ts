@@ -19,6 +19,16 @@ export function isCaptchaPurpose(value: unknown): value is CaptchaPurpose {
 	return typeof value === 'string' && (CAPTCHA_PURPOSES as readonly string[]).includes(value);
 }
 
+export const CAPTCHA_VISUAL_VARIANTS = ['star', 'color-match', 'odd-shape'] as const;
+
+export type CaptchaVisualVariant = (typeof CAPTCHA_VISUAL_VARIANTS)[number];
+
+export function isCaptchaVisualVariant(value: unknown): value is CaptchaVisualVariant {
+	return (
+		typeof value === 'string' && (CAPTCHA_VISUAL_VARIANTS as readonly string[]).includes(value)
+	);
+}
+
 export function captchaWasmPassword(challenge: string): string {
 	return `kuva-captcha-wasm:v1:${challenge}`;
 }
@@ -130,6 +140,8 @@ export interface CaptchaVerifierOptions {
 	 * used. When omitted, the verifier falls back to its in-memory cache.
 	 */
 	consumeChallenge?: (challenge: string, expiresAt: number) => boolean | Promise<boolean>;
+	/** Visual challenge variants to choose from. Defaults to all variants. */
+	visualVariants?: readonly CaptchaVisualVariant[];
 	/** Injectable clock for tests. */
 	now?: () => number;
 }

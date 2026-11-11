@@ -2039,7 +2039,9 @@ describe('browser check', () => {
 		expect(challenge.purpose).toBe('login');
 		expect(challenge.token).toContain('.');
 		expect(challenge.visual.image).toStartWith('data:image/svg+xml;base64,');
-		expect(challenge.visual.prompt).toBe('Click the star.');
+		expect(challenge.visual.prompt).toMatch(
+			/^Click (the star|the (pink|blue|green|orange|purple) circle|the shape that is different)\.$/,
+		);
 
 		const invalidPurpose = await fetch(`${baseUrl}/api/auth/captcha?purpose=setup`);
 		expect(invalidPurpose.status).toBe(422);

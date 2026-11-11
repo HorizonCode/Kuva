@@ -3,6 +3,7 @@ import { argon2id } from 'hash-wasm';
 import {
 	CAPTCHA_MIN_CHALLENGE_AGE_MS,
 	CAPTCHA_VISUAL_HEIGHT,
+	CAPTCHA_VISUAL_VARIANTS,
 	CAPTCHA_VISUAL_THRESHOLD,
 	CAPTCHA_VISUAL_WIDTH,
 	CAPTCHA_WASM_HASH_LENGTH,
@@ -16,6 +17,7 @@ import {
 	DEFAULT_CAPTCHA_TTL_MS,
 	MAX_CAPTCHA_TOKEN_LENGTH,
 	isCaptchaPurpose,
+	isCaptchaVisualVariant,
 	scoreCaptchaSignals,
 	type CaptchaChallenge,
 	type CaptchaProof,
@@ -23,6 +25,7 @@ import {
 	type CaptchaSignals,
 	type CaptchaVisualAnswer,
 	type CaptchaVisualChallenge,
+	type CaptchaVisualVariant,
 	type CaptchaVerifierOptions,
 } from './index';
 
@@ -37,12 +40,35 @@ const MAX_MEMORY_GB = 1024;
 const VISUAL_TARGET_RADIUS = 16;
 const VISUAL_HIT_RADIUS = 28;
 const VISUAL_MARGIN = 28;
-const VISUAL_COLORS = ['#f5c2e7', '#89b4fa', '#a6e3a1', '#fab387', '#94e2d5', '#cba6f7'];
+const VISUAL_GOLD = '#f9e2af';
+const VISUAL_COLORS = [
+	{ name: 'pink', hex: '#f5c2e7' },
+	{ name: 'blue', hex: '#89b4fa' },
+	{ name: 'green', hex: '#a6e3a1' },
+	{ name: 'orange', hex: '#fab387' },
+	{ name: 'purple', hex: '#cba6f7' },
+] as const;
 
 interface CaptchaVisualTarget {
 	x: number;
 	y: number;
 	radius: number;
+}
+
+type VisualShapeKind = 'circle' | 'star' | 'triangle';
+
+interface VisualShape {
+	x: number;
+	y: number;
+	radius: number;
+	shape: VisualShapeKind;
+	color: string;
+}
+
+interface VisualPlan {
+	target: CaptchaVisualTarget;
+	prompt: string;
+	shapes: VisualShape[];
 }
 
 interface CaptchaPayload {
@@ -155,6 +181,20 @@ function starPoints(centerX: number, centerY: number, outerRadius: number): stri
 	return points.join(' ');
 }
 
+function trianglePoints(centerX: number, centerY: number, outerRadius: number): string {
+	const points: string[] = [];
+	for (let index = 0; index < 3; index += 1) {
+		const angle = -Math.PI / 2 + (index * 2 * Math.PI) / 3;
+		points.push(
+			`${(centerX + Math.cos(angle) * outerRadius).toFixed(2)},${(
+				centerY +
+				Math.sin(angle) * outerRadius
+			).toFixed(2)}`,
+		);
+	}
+	return points.join(' ');
+}
+
 function createVisualTarget(): CaptchaVisualTarget {
 	return {
 		x: randomInt(VISUAL_MARGIN, CAPTCHA_VISUAL_WIDTH - VISUAL_MARGIN),
@@ -184,29 +224,61 @@ function createDistractor(
 	return candidate;
 }
 
-function renderVisualChallenge(target: CaptchaVisualTarget): CaptchaVisualChallenge {
-	const distractors: { x: number; y: number; radius: number }[] = [];
-	for (let index = 0; index < 6; index += 1) {
-		distractors.push(createDistractor(target, distractors));
+function renderShape(shape: VisualShape): string {
+	const fill = `fill="${shape.color}" opacity="0.92"`;
+	if (shape.shape === 'circle') {
+		return `<circle cx="${shape.x}" cy="${shape.y}" r="${shape.radius}" ${fill}/>`;
+	}
+	const points =
+		shape.shape === 'star'
+			? starPoints(shape.x, shape.y, shape.radius)
+			: trianglePoints(shape.x, shape.y, shape.radius);
+	return `<polygon points="${points}" ${fill} stroke="#0b0b10" stroke-width="2" stroke-linejoin="round"/>`;
+}
+
+function createVisualPlan(variant: CaptchaVisualVariant): VisualPlan {
+	const target = createVisualTarget();
+	const shapes: VisualShape[] = [];
+
+	if (variant === 'star') {
+		shapes.push({ ...target, shape: 'star', color: VISUAL_GOLD });
+		for (const color of VISUAL_COLORS) {
+			shapes.push({ ...createDistractor(target, shapes), shape: 'circle', color: color.hex });
+		}
+		return { target, prompt: 'Click the star.', shapes };
 	}
 
-	const circles = distractors
-		.map(
-			(shape, index) =>
-				`<circle cx="${shape.x}" cy="${shape.y}" r="${shape.radius}" fill="${
-					VISUAL_COLORS[index % VISUAL_COLORS.length]
-				}" opacity="0.92"/>`,
-		)
-		.join('');
+	if (variant === 'color-match') {
+		const targetColor = VISUAL_COLORS[randomInt(0, VISUAL_COLORS.length)]!;
+		shapes.push({ ...target, shape: 'circle', color: targetColor.hex });
+		for (const color of VISUAL_COLORS.filter((entry) => entry !== targetColor)) {
+			shapes.push({ ...createDistractor(target, shapes), shape: 'circle', color: color.hex });
+		}
+		return { target, prompt: `Click the ${targetColor.name} circle.`, shapes };
+	}
+
+	const distractorColor = VISUAL_COLORS.find((color) => color.name === 'blue') ?? VISUAL_COLORS[0];
+	shapes.push({ ...target, shape: 'triangle', color: VISUAL_GOLD });
+	for (let index = 0; index < 3; index += 1) {
+		shapes.push({
+			...createDistractor(target, shapes),
+			shape: 'circle',
+			color: distractorColor.hex,
+		});
+	}
+	return { target, prompt: 'Click the shape that is different.', shapes };
+}
+
+function renderVisualChallenge(plan: VisualPlan): CaptchaVisualChallenge {
+	const shapes = plan.shapes.map(renderShape).join('');
 	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${CAPTCHA_VISUAL_WIDTH}" height="${CAPTCHA_VISUAL_HEIGHT}" viewBox="0 0 ${CAPTCHA_VISUAL_WIDTH} ${CAPTCHA_VISUAL_HEIGHT}">
 <rect width="100%" height="100%" rx="18" fill="#0b0b10"/>
-${circles}
-<polygon points="${starPoints(target.x, target.y, target.radius)}" fill="#f9e2af" stroke="#0b0b10" stroke-width="2" stroke-linejoin="round"/>
+${shapes}
 </svg>`;
 
 	return {
 		image: `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`,
-		prompt: 'Click the star.',
+		prompt: plan.prompt,
 		width: CAPTCHA_VISUAL_WIDTH,
 		height: CAPTCHA_VISUAL_HEIGHT,
 	};
@@ -231,6 +303,7 @@ export class CaptchaVerifier {
 	private readonly difficulty: number;
 	private readonly ttlMs: number;
 	private readonly maxTracked: number;
+	private readonly visualVariants: readonly CaptchaVisualVariant[];
 	private readonly now: () => number;
 	private readonly consumeChallenge: CaptchaVerifierOptions['consumeChallenge'];
 	private readonly consumed = new Map<string, number>();
@@ -253,10 +326,19 @@ export class CaptchaVerifier {
 			throw new Error('Captcha cache size must be a positive integer.');
 		}
 
+		const visualVariants = options.visualVariants ?? CAPTCHA_VISUAL_VARIANTS;
+		if (visualVariants.length === 0) {
+			throw new Error('At least one visual challenge variant is required.');
+		}
+		if (visualVariants.some((variant) => !isCaptchaVisualVariant(variant))) {
+			throw new Error('Unknown captcha visual challenge variant.');
+		}
+
 		this.secret = secret;
 		this.difficulty = difficulty;
 		this.ttlMs = ttlMs;
 		this.maxTracked = maxTracked;
+		this.visualVariants = [...visualVariants];
 		this.now = options.now ?? Date.now;
 		this.consumeChallenge = options.consumeChallenge;
 	}
@@ -264,16 +346,17 @@ export class CaptchaVerifier {
 	createChallenge(purpose: CaptchaPurpose): CaptchaChallenge {
 		if (!isCaptchaPurpose(purpose)) throw new Error('A valid captcha purpose is required.');
 
+		const variant = this.visualVariants[randomInt(0, this.visualVariants.length)]!;
+		const visualPlan = createVisualPlan(variant);
 		const challenge = randomBytes(16).toString('hex');
 		const expiresAt = this.now() + this.ttlMs;
-		const visualTarget = createVisualTarget();
 		const encoded = Buffer.from(
 			JSON.stringify({
 				challenge,
 				difficulty: this.difficulty,
 				expiresAt,
 				purpose,
-				visual: visualTarget,
+				visual: visualPlan.target,
 			}),
 		).toString('base64url');
 		return {
@@ -281,7 +364,7 @@ export class CaptchaVerifier {
 			difficulty: this.difficulty,
 			purpose,
 			token: `${encoded}.${this.sign(encoded)}`,
-			visual: renderVisualChallenge(visualTarget),
+			visual: renderVisualChallenge(visualPlan),
 		};
 	}
 

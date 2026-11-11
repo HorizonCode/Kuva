@@ -2,11 +2,13 @@ import { describe, expect, test } from 'bun:test';
 import {
 	CAPTCHA_MIN_CHALLENGE_AGE_MS,
 	CAPTCHA_VISUAL_THRESHOLD,
+	CAPTCHA_VISUAL_VARIANTS,
 	captchaNeedsVisualCheck,
 	scoreCaptchaSignals,
 	type CaptchaChallenge,
 	type CaptchaSignals,
 	type CaptchaVisualAnswer,
+	type CaptchaVisualVariant,
 } from '../src/index';
 import { solveCaptchaChallenge, solveCaptchaWasm } from '../src/browser';
 import { CaptchaVerifier } from '../src/server';
@@ -42,11 +44,15 @@ function createClock(start = 1_000_000) {
 	};
 }
 
-function createVerifier(now?: () => number): CaptchaVerifier {
+function createVerifier(
+	now?: () => number,
+	visualVariants: readonly CaptchaVisualVariant[] = ['star'],
+): CaptchaVerifier {
 	return new CaptchaVerifier('captcha-test-secret', {
 		difficulty: 2,
 		ttlMs: 60_000,
 		now,
+		visualVariants,
 	});
 }
 
@@ -97,6 +103,48 @@ describe('captcha', () => {
 		clock.advance(CAPTCHA_MIN_CHALLENGE_AGE_MS);
 		expect(await verifier.verify(proof, 'login')).toBe(true);
 		expect(await verifier.verify(proof, 'login')).toBe(false);
+	});
+
+	test('offers multiple visual challenge variants', async () => {
+		const prompts: Record<CaptchaVisualVariant, string | RegExp> = {
+			star: 'Click the star.',
+			'color-match': /^Click the (pink|blue|green|orange|purple) circle\.$/,
+			'odd-shape': 'Click the shape that is different.',
+		};
+
+		for (const variant of CAPTCHA_VISUAL_VARIANTS) {
+			const clock = createClock();
+			const verifier = createVerifier(clock.now, [variant]);
+			const challenge = verifier.createChallenge('login');
+			const prompt = prompts[variant];
+			if (typeof prompt === 'string') {
+				expect(challenge.visual.prompt).toBe(prompt);
+			} else {
+				expect(challenge.visual.prompt).toMatch(prompt);
+			}
+
+			const proof = await createProof(challenge, lowConfidenceSignals);
+			clock.advance(CAPTCHA_MIN_CHALLENGE_AGE_MS);
+			expect(await verifier.verify(proof, 'login')).toBe(false);
+			expect(
+				await verifier.verify({ ...proof, visualAnswer: visualAnswer(challenge) }, 'login'),
+			).toBe(true);
+		}
+	});
+
+	test('rejects unknown visual challenge variants', () => {
+		expect(
+			() =>
+				new CaptchaVerifier('captcha-test-secret', {
+					visualVariants: [],
+				}),
+		).toThrow('At least one visual challenge variant is required.');
+		expect(
+			() =>
+				new CaptchaVerifier('captcha-test-secret', {
+					visualVariants: ['unknown' as CaptchaVisualVariant],
+				}),
+		).toThrow('Unknown captcha visual challenge variant.');
 	});
 
 	test('binds a proof to the flow that requested it', async () => {
