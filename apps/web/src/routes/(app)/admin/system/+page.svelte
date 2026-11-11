@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import {
 		Activity,
 		AlertTriangle,
@@ -17,10 +18,88 @@
 	import AnimatedNumber from '$lib/components/AnimatedNumber.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import { admin } from '$lib/realtime/admin.svelte';
+	import { realtime } from '$lib/realtime/client.svelte';
 	import { cn } from '$lib/utils';
 
 	const system = $derived(admin.system);
 	const stats = $derived(admin.stats);
+
+	const REALTIME_STALE_MS = 30_000;
+	const REALTIME_CONNECT_GRACE_MS = 5_000;
+	const REALTIME_STARTUP_GRACE_MS = 15_000;
+
+	let now = $state(Date.now());
+	let mountedAt = $state(0);
+
+	onMount(() => {
+		mountedAt = Date.now();
+		now = mountedAt;
+		const timer = setInterval(() => {
+			now = Date.now();
+		}, 5_000);
+		return () => clearInterval(timer);
+	});
+
+	const realtimeState = $derived.by(() => {
+		const last = realtime.lastEventAt;
+		const elapsed = mountedAt > 0 ? now - mountedAt : 0;
+
+		if (realtime.status === 'offline') {
+			if (mountedAt === 0 || elapsed < REALTIME_CONNECT_GRACE_MS) {
+				return { ok: true, tone: 'warn' as const, detail: 'Connecting' };
+			}
+			return { ok: false, tone: 'error' as const, detail: 'Offline' };
+		}
+
+		if (realtime.status === 'reconnecting') {
+			if (last === 0 && elapsed < REALTIME_CONNECT_GRACE_MS) {
+				return { ok: true, tone: 'warn' as const, detail: 'Connecting' };
+			}
+			return { ok: false, tone: 'warn' as const, detail: 'Reconnecting' };
+		}
+
+		if (!stats) {
+			if (elapsed < REALTIME_STARTUP_GRACE_MS) {
+				return { ok: true, tone: 'warn' as const, detail: 'Connected · loading stats' };
+			}
+			return { ok: false, tone: 'warn' as const, detail: 'Connected · no stats' };
+		}
+
+		if (last === 0) {
+			if (elapsed < REALTIME_STARTUP_GRACE_MS) {
+				return {
+					ok: true,
+					tone: 'warn' as const,
+					detail: `${stats.activeConnections} connected · loading stats`,
+				};
+			}
+			return {
+				ok: false,
+				tone: 'warn' as const,
+				detail: `${stats.activeConnections} connected · no live stats`,
+			};
+		}
+
+		if (now - last > REALTIME_STALE_MS) {
+			return {
+				ok: false,
+				tone: 'warn' as const,
+				detail: `${stats.activeConnections} connected · stats stale`,
+			};
+		}
+
+		return {
+			ok: true,
+			tone: 'ok' as const,
+			detail: `${stats.activeConnections} connected`,
+		};
+	});
+
+	const serviceTone = {
+		ok: { dot: 'bg-green', text: 'text-subtext0' },
+		warn: { dot: 'bg-yellow', text: 'text-yellow' },
+		error: { dot: 'bg-red', text: 'text-red' },
+	} as const;
 	const kinds = $derived(system?.uploadsByKind ?? []);
 	const kindBytes = $derived(kinds.reduce((sum, kind) => sum + kind.bytes, 0));
 	const totalUploads = $derived(kinds.reduce((sum, kind) => sum + kind.count, 0));
@@ -139,24 +218,28 @@
 		{
 			label: 'API & database',
 			ok: Boolean(system),
+			tone: system ? ('ok' as const) : ('error' as const),
 			detail: system ? `${system.databaseLatencyMs} ms query` : 'Unavailable',
 			icon: Database,
 		},
 		{
 			label: 'Invitation store',
 			ok: Boolean(system?.invitationStore),
+			tone: system?.invitationStore ? ('ok' as const) : ('error' as const),
 			detail: system?.invitationStore ? 'Connected' : 'Unavailable',
 			icon: Server,
 		},
 		{
 			label: 'Realtime',
-			ok: Boolean(stats),
-			detail: `${stats?.activeConnections ?? 0} connected`,
+			ok: realtimeState.ok,
+			tone: realtimeState.tone,
+			detail: realtimeState.detail,
 			icon: Eye,
 		},
 		{
 			label: 'Uptime',
 			ok: Boolean(system),
+			tone: system ? ('ok' as const) : ('error' as const),
 			detail: system ? formatUptime(system.uptimeSeconds) : 'Unavailable',
 			icon: Clock,
 		},
@@ -262,6 +345,7 @@
 				<div class="grid grid-cols-2">
 					{#each services as service, index (service.label)}
 						{@const Icon = service.icon}
+						{@const tone = serviceTone[service.tone]}
 						<div
 							class={cn(
 								'p-4 sm:p-5',
@@ -281,10 +365,10 @@
 										<span
 											class={cn(
 												'size-1.5 shrink-0 rounded-full',
-												service.ok ? 'bg-green' : 'bg-red',
+												tone.dot,
 											)}
 										></span>
-										<span class={service.ok ? 'text-subtext0' : 'text-red'}>
+										<span class={tone.text}>
 											{service.detail}
 										</span>
 									</p>

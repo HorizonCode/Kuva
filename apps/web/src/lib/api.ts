@@ -20,6 +20,10 @@ export function apiDocsUrl(): string {
 
 function createClient() {
 	return treaty<App>(getApiBaseUrl(), {
+		// Shared DTO dates are ISO strings. Disable Eden's HTTP date reviver so
+		// responses match the declared types. Realtime messages also pass through
+		// normalizeRealtimeMessage because Eden's WebSocket wrapper ignores this.
+		parseDate: false,
 		fetch: {
 			credentials: 'include',
 		},

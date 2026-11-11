@@ -2,6 +2,7 @@ import type { RealtimeEvent } from '@kuva/shared';
 import { isRealtimeEvent, isServerHeartbeat, isServerPong } from '@kuva/shared';
 import { SvelteSet } from 'svelte/reactivity';
 import { getApi } from '../api';
+import { normalizeRealtimeMessage } from './normalize';
 
 export type ConnectionStatus = 'connected' | 'reconnecting' | 'offline';
 
@@ -128,6 +129,7 @@ export class RealtimeClient {
 				return;
 			}
 		}
+		message = normalizeRealtimeMessage(message);
 		if (typeof message !== 'object' || message === null) return;
 
 		if (isServerHeartbeat(message)) {
