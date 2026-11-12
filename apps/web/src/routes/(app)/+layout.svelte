@@ -164,14 +164,6 @@
 			<div class="px-3 pb-4">
 				<div class="rounded-2xl border border-white/[0.055] bg-white/[0.025] p-3.5">
 					<QuotaBar quota={gallery.quota} compact />
-					<div class="mt-3 flex items-center justify-end">
-						<a
-							href="/settings#sharex"
-							class="text-overlay0 hover:text-mauve text-[10px] font-medium transition-colors"
-						>
-							Uploaders
-						</a>
-					</div>
 				</div>
 
 				{#if auth.user}

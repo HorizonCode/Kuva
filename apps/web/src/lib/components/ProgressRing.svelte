@@ -3,16 +3,21 @@
 		progress = 0,
 		size = 56,
 		stroke = 4,
+		tone = 'mauve',
 	}: {
 		progress?: number;
 		size?: number;
 		stroke?: number;
+		tone?: 'mauve' | 'yellow' | 'red';
 	} = $props();
 
 	const radius = $derived((size - stroke) / 2);
 	const circumference = $derived(2 * Math.PI * radius);
 	const offset = $derived(
 		circumference - (Math.min(100, Math.max(0, progress)) / 100) * circumference,
+	);
+	const toneClass = $derived(
+		tone === 'red' ? 'text-red' : tone === 'yellow' ? 'text-yellow' : 'text-mauve',
 	);
 </script>
 
@@ -35,11 +40,12 @@
 			cy={size / 2}
 			r={radius}
 			fill="none"
-			stroke="var(--mauve)"
+			stroke="currentColor"
 			stroke-width={stroke}
 			stroke-linecap="round"
 			stroke-dasharray={circumference}
 			stroke-dashoffset={offset}
+			class={toneClass}
 			style="transition: stroke-dashoffset 220ms ease-out"
 		/>
 	</svg>
