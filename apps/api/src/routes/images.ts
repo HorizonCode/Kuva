@@ -113,7 +113,7 @@ const VIEWABLE_DOCUMENT_MIME_TYPES = new Set([
 	'text/csv',
 ]);
 
-// No external fonts: the card stays identical on every host and in Docker.
+// The API image ships Inter; keep native fallbacks for local development.
 const SOCIAL_CARD_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
 	<defs>
 		<linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
@@ -351,7 +351,7 @@ function socialCardName(name: string): string {
 	const characters = Array.from(name.trim());
 	const truncated =
 		characters.length > 26 ? `${characters.slice(0, 26).join('')}…` : characters.join('');
-	return `<text x="590" y="148" fill="#cdd6f4" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="40" font-weight="650" letter-spacing="-1.2">${escapeHtml(truncated || 'Kuva')}</text>`;
+	return `<text x="590" y="148" fill="#cdd6f4" font-family="Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="40" font-weight="650" letter-spacing="-1.2">${escapeHtml(truncated || 'Kuva')}</text>`;
 }
 
 async function renderSocialCard(
