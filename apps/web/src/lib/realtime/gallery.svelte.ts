@@ -25,6 +25,26 @@ export interface UploadTask {
 	sessionId?: string;
 }
 
+const IMAGE_MIME_TYPES = new Set([
+	'image/avif',
+	'image/gif',
+	'image/jpeg',
+	'image/png',
+	'image/svg+xml',
+	'image/webp',
+]);
+const IMAGE_FILE_NAME_RE = /\.(?:avif|gif|jpe?g|png|svg|webp)$/i;
+
+/**
+ * Route only formats the image pipeline can validate to the image endpoint.
+ * Other image/* files (BMP, TIFF, HEIC, …) stay regular files instead of failing.
+ */
+function looksLikeImage(file: File): boolean {
+	const type = file.type.trim().toLowerCase();
+	if (IMAGE_MIME_TYPES.has(type)) return true;
+	return (!type || type === 'application/octet-stream') && IMAGE_FILE_NAME_RE.test(file.name);
+}
+
 export interface ShareOptions {
 	password?: string;
 	deleteOnRead?: boolean;
@@ -363,7 +383,9 @@ class GalleryStore {
 			const { data, error } = await getApi().api.uploads['bulk-share'].post({ ids, ...input });
 			if (error || !data) throw new Error(apiErrorMessage(error, 'Could not update those shares.'));
 			for (const upload of data.uploads) this.upsert(upload);
-			toasts.success(`${data.uploads.length} ${data.uploads.length === 1 ? 'share' : 'shares'} updated`);
+			toasts.success(
+				`${data.uploads.length} ${data.uploads.length === 1 ? 'share' : 'shares'} updated`,
+			);
 			return true;
 		} catch (error) {
 			toasts.error('Bulk share update failed', apiErrorMessage(error));
@@ -713,23 +735,12 @@ class GalleryStore {
 		}
 	}
 
-	async uploadFiles(
-		files: File[],
-		forcedKind?: 'image' | 'file',
-		options?: ShareOptions,
-	): Promise<void> {
+	async uploadFiles(files: File[], options?: ShareOptions): Promise<void> {
 		const accepted: Array<{ file: File; kind: 'image' | 'file'; task: UploadTask }> = [];
 		let reservedBytes = this.quota?.usedBytes ?? 0;
 
 		for (const file of files) {
-			const kind = forcedKind ?? (file.type.startsWith('image/') ? 'image' : 'file');
-			if (kind === 'image' && !file.type.startsWith('image/')) {
-				toasts.error(
-					'Not an image',
-					`${file.name} is not an image. Drop it on the file uploader instead.`,
-				);
-				continue;
-			}
+			const kind = looksLikeImage(file) ? 'image' : 'file';
 			if (this.quota && reservedBytes + file.size > this.quota.quotaBytes && file.size > 0) {
 				toasts.error('Storage quota exceeded', `${file.name} would exceed your quota.`);
 				continue;
@@ -848,8 +859,7 @@ class GalleryStore {
 			toasts.success('Upload complete', upload.name);
 		} catch (error) {
 			if (this.cancelled.has(taskId)) return;
-			const message =
-				error instanceof Error ? error.message : 'Network error while uploading.';
+			const message = error instanceof Error ? error.message : 'Network error while uploading.';
 			this.patchTask(taskId, { status: 'error', error: message });
 			toasts.error('Upload failed', message);
 		}
@@ -892,9 +902,7 @@ class GalleryStore {
 					}
 					return;
 				}
-				reject(
-					new Error(readServerError(xhr.responseText, `Upload failed (${xhr.status})`)),
-				);
+				reject(new Error(readServerError(xhr.responseText, `Upload failed (${xhr.status})`)));
 			});
 
 			xhr.addEventListener('error', () => {
@@ -1054,10 +1062,7 @@ class GalleryStore {
 					}
 					return;
 				}
-				const message = readServerError(
-					xhr.responseText,
-					`Chunk upload failed (${xhr.status})`,
-				);
+				const message = readServerError(xhr.responseText, `Chunk upload failed (${xhr.status})`);
 				if (xhr.status === 409 || xhr.status >= 500) {
 					reject(new RetryableUploadError(message));
 					return;
@@ -1132,10 +1137,10 @@ class GalleryStore {
 		this.activeXhrs.get(id)?.abort();
 		this.activeXhrs.delete(id);
 		if (task.sessionId) {
-			void fetch(
-				`${getApiBaseUrl()}/api/uploads/resumable/${encodeURIComponent(task.sessionId)}`,
-				{ method: 'DELETE', credentials: 'include' },
-			).catch(() => undefined);
+			void fetch(`${getApiBaseUrl()}/api/uploads/resumable/${encodeURIComponent(task.sessionId)}`, {
+				method: 'DELETE',
+				credentials: 'include',
+			}).catch(() => undefined);
 		}
 		this.uploadInputs.delete(id);
 		this.tasks = this.tasks.filter((item) => item.id !== id);

@@ -25,7 +25,7 @@ The stack is a single Docker Compose deployment: Caddy, SvelteKit, Elysia, Postg
 ## What it does
 
 - **ShareX and XerahS:** generate a prefilled `.sxcu` uploader for images, files, text or URL share links.
-- **Images, files, text, links:** image validation and metadata stripping, downloadable files, escaped text pastes and previewed URL share links.
+- **Images, files, text, links:** image validation and metadata stripping, SVG previews, downloadable files, escaped text pastes and previewed URL share links.
 - **Share controls:** AES-256-GCM password protection, one-time reads, scheduled expiry, lifetime download caps, preview-free download/redirect links, and post-upload link/password management.
 - **View counts:** public page views are counted for images, files, pastes and links.
 - **Accounts and roles:** invitation-only registration, per-user galleries and quotas, hashed API keys and admin user management.

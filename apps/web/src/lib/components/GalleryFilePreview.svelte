@@ -1,10 +1,11 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { Archive, FileText, Folder, Lock, Music, Play } from '@lucide/svelte';
+	import { Archive, Folder, Lock, Music, Play } from '@lucide/svelte';
 	import { formatBytes, type ArchivePreviewDTO, type UploadDTO } from '@kuva/shared';
 	import DocViewer from '@kuva/doc-viewer/DocViewer.svelte';
 	import { PUBLIC_DOC_VIEWER_COLORS } from '@kuva/doc-viewer';
 	import CodePreview from '$lib/components/CodePreview.svelte';
+	import { fileTypeMeta } from '$lib/file-icons';
 	import { galleryFilePreviewKind, TEXT_FILE_PREVIEW_MAX_BYTES } from '$lib/file-preview';
 	import { viewerPath } from '$lib/upload-links';
 
@@ -15,6 +16,8 @@
 	type ArchiveRootRow = ArchiveRootFolder | ArchiveRootFile;
 
 	const previewKind = $derived(galleryFilePreviewKind(upload));
+	const fileMeta = $derived(fileTypeMeta(upload));
+	const FileTypeIcon = $derived(fileMeta.icon);
 	const rawSrc = $derived(rawSrcProp ?? `${viewerPath(upload)}/raw`);
 	const archiveRootRows = $derived.by(() => buildArchiveRootRows(archivePreview?.entries ?? []));
 	const archiveVisibleRows = $derived(archiveRootRows.slice(0, 5));
@@ -49,13 +52,7 @@
 
 	$effect(() => {
 		const kind = previewKind;
-		if (
-			!visible ||
-			kind === null ||
-			kind === 'document' ||
-			kind === 'video' ||
-			kind === 'audio'
-		) {
+		if (!visible || kind === null || kind === 'document' || kind === 'video' || kind === 'audio') {
 			return;
 		}
 
@@ -164,6 +161,9 @@
 			</div>
 			<ul class="mt-2.5 space-y-1.5 overflow-hidden">
 				{#each archiveVisibleRows as row (row.type === 'folder' ? `folder:${row.name}` : `file:${row.entry.path}`)}
+					{@const rowMeta =
+						row.type === 'file' ? fileTypeMeta({ originalName: row.entry.path }) : null}
+					{@const RowIcon = rowMeta?.icon}
 					<li
 						class="text-subtext0 flex min-w-0 items-center gap-1.5 font-mono text-[9px] leading-4"
 						title={row.type === 'folder' ? row.name : row.entry.path}
@@ -176,8 +176,8 @@
 									? 'Empty'
 									: `${row.fileCount} ${row.fileCount === 1 ? 'file' : 'files'}`}
 							</span>
-						{:else}
-							<FileText class="text-overlay0 size-2.5 shrink-0" aria-hidden="true" />
+						{:else if RowIcon && rowMeta}
+							<RowIcon class={`${rowMeta.tone} size-2.5 shrink-0`} aria-hidden="true" />
 							<span class="truncate">{row.entry.path}</span>
 							<span class="text-overlay0 ml-auto shrink-0">{formatBytes(row.entry.size)}</span>
 						{/if}
@@ -227,7 +227,7 @@
 	{:else}
 		<div class="bg-surface0/25 grid size-full place-items-center">
 			<div class="text-center">
-				<FileText class="text-mauve mx-auto size-8" aria-hidden="true" />
+				<FileTypeIcon class={`${fileMeta.tone} mx-auto size-8`} aria-hidden="true" />
 				<span class="text-subtext0 mt-2 block font-mono text-[10px] uppercase">
 					{upload.extension}
 				</span>

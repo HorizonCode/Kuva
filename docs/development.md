@@ -99,7 +99,8 @@ bun test
 `apps/api/test/preload.ts` requires `TEST_DATABASE_URL`, points the API at it, and applies migrations before suites load. Tests truncate the database between cases. They cover:
 
 - API-key image upload success and returned URLs/thumbnail/deletion token;
-- magic-byte rejection of non-images (renamed files are not enough);
+- SVG source preservation, rasterised thumbnails and sandboxed delivery;
+- file-signature rejection of non-images (renamed files are not enough);
 - arbitrary file upload/download headers;
 - text paste naming, escaped HTML and raw text delivery;
 - URL share-link creation and share-page rendering;
@@ -177,7 +178,7 @@ docker-compose.dev.yml Postgres + DragonflyDB, with kuva_test
 - **CORS/WS:** the public URL from Admin → Instance → Network is accepted, with `BASE_URL`/`WEB_ORIGIN` as the fallback; WebSocket upgrades validate the session and origin.
 - **Public by share link:** `/i`, `/t`, `/f`, `/p` and `/l` routes are intentionally unauthenticated so links work. The short ID is the capability; treat it accordingly. Deleting an upload invalidates it.
 - **Protected shares:** password-protected content is encrypted at rest with AES-256-GCM using a scrypt-derived key that is never persisted. Only an Argon2id password hash and salt are stored. After unlock, an HttpOnly cookie carries the wrapped key for that share for 30 minutes. One-time shares are claimed atomically on first read and deleted with their files.
-- **Safe content types:** images are re-encoded and served inline; arbitrary files always download with `Content-Disposition: attachment` and `nosniff`; pastes are escaped on their HTML page; URL share links only accept `http`/`https`.
+- **Safe content types:** raster images are re-encoded and served inline; SVG sources are kept byte-for-byte and served with `nosniff` and a sandboxing CSP that blocks scripts and network loads; arbitrary files always download with `Content-Disposition: attachment` and `nosniff`; pastes are escaped on their HTML page; URL share links only accept `http`/`https`.
 
 Never expose the PostgreSQL port publicly. The production compose does not publish it.
 

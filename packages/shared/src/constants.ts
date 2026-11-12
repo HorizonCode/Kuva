@@ -62,6 +62,7 @@ export const DEFAULT_ALLOWED_TYPES = [
 	'image/gif',
 	'image/webp',
 	'image/avif',
+	'image/svg+xml',
 ] as const;
 
 export const SHORT_ID_LENGTH = 7;

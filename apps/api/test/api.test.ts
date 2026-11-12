@@ -319,6 +319,15 @@ async function pngFixture(): Promise<Uint8Array> {
 	return new Uint8Array(buffer);
 }
 
+const SVG_FIXTURE = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80">
+	<rect width="120" height="80" rx="12" fill="#cba6f7" />
+	<circle cx="60" cy="40" r="22" fill="#11111b" />
+</svg>`;
+
+function svgFixture(): Uint8Array {
+	return new TextEncoder().encode(SVG_FIXTURE);
+}
+
 beforeAll(async () => {
 	await ensureStorage();
 	runtime = createApp();
@@ -394,6 +403,51 @@ describe('uploads', () => {
 		const raw = await fetch(body.upload.rawUrl);
 		expect(raw.status).toBe(200);
 		expect(raw.headers.get('content-type')).toBe('image/png');
+	}, 15_000);
+
+	test('accepts an SVG image, rasterises its thumbnail and serves it safely', async () => {
+		const user = await createUser('svg-uploader');
+		const response = await upload(user.secret, {
+			buffer: svgFixture(),
+			name: 'mark.svg',
+			type: 'image/svg+xml',
+		});
+
+		expect(response.status).toBe(201);
+		const body = (await response.json()) as UploadResponse;
+		expect(body.upload.status).toBe('ready');
+		expect(body.upload.mimeType).toBe('image/svg+xml');
+		expect(body.upload.extension).toBe('svg');
+		expect(body.upload.width).toBe(120);
+		expect(body.upload.height).toBe(80);
+		expect(body.upload.thumbnailUrl).toContain(`/t/${body.upload.shortId}`);
+
+		const raw = await fetch(body.upload.rawUrl);
+		expect(raw.status).toBe(200);
+		expect(raw.headers.get('content-type')).toBe('image/svg+xml');
+		expect(raw.headers.get('content-security-policy')).toContain('sandbox');
+		expect(await raw.text()).toBe(SVG_FIXTURE);
+
+		const thumbnail = await fetch(body.upload.thumbnailUrl ?? '');
+		expect(thumbnail.status).toBe(200);
+		expect(thumbnail.headers.get('content-type')).toBe('image/webp');
+		const metadata = await sharp(Buffer.from(await thumbnail.arrayBuffer())).metadata();
+		expect(metadata.format).toBe('webp');
+		expect(metadata.width).toBe(120);
+		expect(metadata.height).toBe(80);
+	}, 15_000);
+
+	test('rejects an SVG document with a DOCTYPE declaration', async () => {
+		const user = await createUser('svg-doctype');
+		const response = await upload(user.secret, {
+			buffer: new TextEncoder().encode(
+				'<?xml version="1.0"?><!DOCTYPE svg><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>',
+			),
+			name: 'unsafe.svg',
+			type: 'image/svg+xml',
+		});
+
+		expect(response.status).toBe(415);
 	}, 15_000);
 
 	test('serves an Open Graph preview page to Discordbot', async () => {

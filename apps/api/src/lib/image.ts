@@ -5,7 +5,7 @@ import { ApiError } from './errors';
 export interface DetectedImage {
 	mimeType: string;
 	extension: string;
-	format: 'png' | 'jpeg' | 'gif' | 'webp' | 'avif';
+	format: 'png' | 'jpeg' | 'gif' | 'webp' | 'avif' | 'svg';
 }
 
 export interface ImageMetadata {
@@ -37,6 +37,44 @@ function startsWith(bytes: Uint8Array, signature: number[]): boolean {
 	return signature.every((value, index) => bytes[index] === value);
 }
 
+/**
+ * SVG has no magic bytes, so verify that the document is UTF-8 XML whose root
+ * element is <svg>. DOCTYPE and ENTITY declarations are rejected to avoid
+ * entity-expansion attacks in the rasteriser.
+ */
+function detectSvg(buffer: Uint8Array): boolean {
+	let source: string;
+	try {
+		source = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+	} catch {
+		return false;
+	}
+	source = source.replace(/^\uFEFF/, '');
+	if (/<!DOCTYPE|<!ENTITY/i.test(source)) return false;
+
+	let offset = 0;
+	while (offset < source.length) {
+		while (/\s/.test(source[offset] ?? '')) offset += 1;
+		if (source.startsWith('<!--', offset)) {
+			const end = source.indexOf('-->', offset + 4);
+			if (end < 0) return false;
+			offset = end + 3;
+			continue;
+		}
+		if (source.startsWith('<?', offset)) {
+			const end = source.indexOf('?>', offset + 2);
+			if (end < 0) return false;
+			offset = end + 2;
+			continue;
+		}
+		break;
+	}
+
+	const root = source.slice(offset);
+	if (!root.startsWith('<svg')) return false;
+	return /^[\s/>]/.test(root.slice(4, 5));
+}
+
 /** Sniff the real format from magic bytes; never trust the filename or MIME header. */
 export function detectImageType(buffer: Uint8Array): DetectedImage | null {
 	if (startsWith(buffer, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
@@ -59,6 +97,9 @@ export function detectImageType(buffer: Uint8Array): DetectedImage | null {
 		if (brand === 'avif' || brand === 'avis') {
 			return { mimeType: 'image/avif', extension: 'avif', format: 'avif' };
 		}
+	}
+	if (detectSvg(buffer)) {
+		return { mimeType: 'image/svg+xml', extension: 'svg', format: 'svg' };
 	}
 	return null;
 }
@@ -116,8 +157,10 @@ async function encodeOriginal(
 	stripMetadata: boolean,
 	animated: boolean,
 ): Promise<Uint8Array> {
-	// Animated GIF/WebP originals are kept byte-for-byte so animation survives.
-	if (!stripMetadata || detected.format === 'gif' || animated) {
+	// SVG is source code, not pixels: keep it exactly as uploaded so the
+	// editor and original download stay faithful. Animated GIF/WebP originals
+	// are also kept byte-for-byte so animation survives.
+	if (detected.format === 'svg' || !stripMetadata || detected.format === 'gif' || animated) {
 		return buffer;
 	}
 

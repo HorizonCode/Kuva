@@ -49,7 +49,7 @@ services:
       SMART_DEVICE_TYPE: ${SMART_DEVICE_TYPE:-}
       SMART_CHECK_INTERVAL_MS: ${SMART_CHECK_INTERVAL_MS:-900000}
       MAX_FILE_SIZE: ${MAX_FILE_SIZE:-26214400}
-      ALLOWED_TYPES: ${ALLOWED_TYPES:-image/png,image/jpeg,image/gif,image/webp,image/avif}
+      ALLOWED_TYPES: ${ALLOWED_TYPES:-image/png,image/jpeg,image/gif,image/webp,image/avif,image/svg+xml}
       STRIP_METADATA: ${STRIP_METADATA:-true}
       DEFAULT_QUOTA_BYTES: ${DEFAULT_QUOTA_BYTES:-5368709120}
       SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-30}

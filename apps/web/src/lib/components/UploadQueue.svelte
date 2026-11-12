@@ -1,15 +1,7 @@
 <script lang="ts">
-	import {
-		Check,
-		Copy,
-		ExternalLink,
-		FileImage,
-		FileText,
-		RotateCcw,
-		Settings2,
-		X,
-	} from '@lucide/svelte';
+	import { Check, Copy, ExternalLink, FileImage, RotateCcw, Settings2, X } from '@lucide/svelte';
 	import { formatBytes, type UploadDTO } from '@kuva/shared';
+	import { fileTypeMeta } from '$lib/file-icons';
 	import { gallery, type UploadTask } from '$lib/realtime/gallery.svelte';
 	import { viewerPath } from '$lib/upload-links';
 	import { cn } from '$lib/utils';
@@ -108,6 +100,8 @@
 	<ul class="max-h-96 divide-y divide-white/[0.055] overflow-y-auto">
 		{#each gallery.tasks as task (task.id)}
 			{@const upload = currentUpload(task)}
+			{@const fileMeta = fileTypeMeta({ originalName: task.name })}
+			{@const FileTaskIcon = fileMeta.icon}
 			<li class="flex gap-3 px-4 py-3 sm:px-5">
 				<div
 					class="bg-crust text-overlay0 relative grid size-10 shrink-0 place-items-center overflow-hidden rounded-[var(--radius-control-sm)] border border-white/[0.07]"
@@ -117,7 +111,7 @@
 					{:else if task.kind === 'image'}
 						<FileImage class="size-4" aria-hidden="true" />
 					{:else}
-						<FileText class="size-4" aria-hidden="true" />
+						<FileTaskIcon class={cn('size-4', fileMeta.tone)} aria-hidden="true" />
 					{/if}
 				</div>
 
@@ -128,7 +122,7 @@
 							<p class="text-overlay0 mt-0.5 text-[9.5px]">
 								{formatBytes(task.sizeBytes)}
 								<span class="px-1">·</span>
-								{task.kind === 'image' ? 'Image' : 'File'}
+								{task.kind === 'image' ? 'Image' : fileMeta.label}
 								<span class="px-1">·</span>
 								{task.mode === 'resumable' ? 'Resumable' : 'Direct'}
 							</p>

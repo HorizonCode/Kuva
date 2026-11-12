@@ -30,7 +30,6 @@
 		ExternalLink,
 		Eye,
 		EyeOff,
-		File,
 		FileText,
 		Folder,
 		Image as ImageIcon,
@@ -53,6 +52,7 @@
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
 	import { toasts } from '$lib/toasts.svelte';
+	import { fileTypeMeta } from '$lib/file-icons';
 	import { fileMediaKind } from '$lib/file-preview';
 	import { copyText } from '$lib/utils';
 	import type { ActionData, PageData } from './$types';
@@ -100,6 +100,51 @@
 		form?.error ?? (share.unlockExpired ? 'Unlock expired. Enter the password again.' : ''),
 	);
 	const code = $derived(share.text ?? '');
+	const isSvgImage = $derived(
+		share.kind === 'image' && share.mimeType === 'image/svg+xml' && share.status === 'ready',
+	);
+	let svgView = $state<'image' | 'code'>('image');
+	let svgSource = $state('');
+	let svgSourceLoaded = $state(false);
+	let svgLoading = $state(false);
+	let svgLoadError = $state('');
+	let svgSourceRequest = 0;
+
+	$effect(() => {
+		void share.shortId;
+		svgSourceRequest += 1;
+		svgView = 'image';
+		svgSource = '';
+		svgSourceLoaded = false;
+		svgLoading = false;
+		svgLoadError = '';
+	});
+
+	async function selectSvgView(view: 'image' | 'code'): Promise<void> {
+		svgView = view;
+		if (view === 'code' && !svgSourceLoaded) await loadSvgSource();
+	}
+
+	async function loadSvgSource(): Promise<void> {
+		if (svgLoading) return;
+		const request = ++svgSourceRequest;
+		svgLoading = true;
+		svgLoadError = '';
+		try {
+			const response = await fetch(rawUrl, { headers: { accept: 'image/svg+xml' } });
+			if (!response.ok) throw new Error(`SVG source could not be loaded (${response.status}).`);
+			const source = await response.text();
+			if (request !== svgSourceRequest) return;
+			svgSource = source;
+			svgSourceLoaded = true;
+		} catch (error) {
+			if (request !== svgSourceRequest) return;
+			svgLoadError = error instanceof Error ? error.message : 'SVG source could not be loaded.';
+		} finally {
+			if (request === svgSourceRequest) svgLoading = false;
+		}
+	}
+
 	const detectedLanguage = $derived(detectCodeLanguage(code));
 	let languageChoice = $state('auto');
 	const editorLanguage = $derived(
@@ -862,17 +907,96 @@
 			<p class="text-overlay0 mt-3 text-[10px]">This action cannot be undone.</p>
 		</Card>
 	{:else if share.kind === 'image'}
-		<Card class="gap-0 overflow-hidden p-2">
-			<div class="bg-crust grid min-h-[240px] place-items-center overflow-hidden rounded-xl">
-				<img
-					src={rawUrl}
-					alt={share.name}
-					width={share.width ?? undefined}
-					height={share.height ?? undefined}
-					class="max-h-[72vh] w-auto max-w-full object-contain"
-				/>
+		{#if isSvgImage}
+			<div class="mb-2 flex justify-end">
+				<div
+					class="bg-crust/50 flex items-center gap-0.5 rounded-lg border border-white/[0.075] p-0.5"
+					role="group"
+					aria-label="SVG view"
+				>
+					<button
+						type="button"
+						class="flex items-center gap-1 rounded-md px-2.5 py-1 font-mono text-[9px] font-semibold tracking-[0.06em] uppercase transition-colors {svgView ===
+						'image'
+							? 'text-text bg-white/[0.08]'
+							: 'text-overlay0 hover:text-subtext0'}"
+						aria-pressed={svgView === 'image'}
+						onclick={() => void selectSvgView('image')}
+					>
+						<ImageIcon class="size-3" aria-hidden="true" />
+						Image
+					</button>
+					<button
+						type="button"
+						class="flex items-center gap-1 rounded-md px-2.5 py-1 font-mono text-[9px] font-semibold tracking-[0.06em] uppercase transition-colors {svgView ===
+						'code'
+							? 'text-text bg-white/[0.08]'
+							: 'text-overlay0 hover:text-subtext0'}"
+						aria-pressed={svgView === 'code'}
+						onclick={() => void selectSvgView('code')}
+					>
+						<Braces class="size-3" aria-hidden="true" />
+						Code
+					</button>
+				</div>
 			</div>
-		</Card>
+		{/if}
+		{#if isSvgImage && svgView === 'code'}
+			<Card class="gap-0 overflow-hidden rounded-[var(--app-radius)] p-0">
+				<div
+					class="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.055] px-4 py-3"
+				>
+					<div class="flex items-center gap-2.5">
+						<span class="bg-mauve/10 text-mauve grid size-8 place-items-center rounded-lg">
+							<Braces class="size-3.5" aria-hidden="true" />
+						</span>
+						<div>
+							<p class="text-text text-[11.5px] font-medium">SVG source</p>
+							<p class="text-overlay0 mt-0.5 text-[9.5px]">Read-only view of the uploaded file.</p>
+						</div>
+					</div>
+				</div>
+				{#if svgLoading}
+					<div class="grid min-h-[320px] place-items-center p-8">
+						<span class="text-overlay0 flex items-center gap-2 text-xs">
+							<Loader2 class="text-mauve size-4 animate-spin" aria-hidden="true" />
+							Loading SVG source…
+						</span>
+					</div>
+				{:else if svgLoadError}
+					<div class="grid min-h-[320px] place-items-center p-8 text-center">
+						<div>
+							<p class="text-red text-xs">{svgLoadError}</p>
+							<UiButton variant="secondary" size="sm" class="mt-3" onclick={loadSvgSource}>
+								Retry
+							</UiButton>
+						</div>
+					</div>
+				{:else}
+					<CodeEditor
+						value={svgSource}
+						language="xml"
+						readonly
+						height="clamp(320px, 60vh, 640px)"
+						ariaLabel="SVG source"
+					/>
+				{/if}
+			</Card>
+		{:else}
+			<Card class="gap-0 overflow-hidden rounded-[var(--app-radius)] p-2">
+				<div
+					class="bg-crust grid min-h-[240px] place-items-center overflow-hidden rounded-[max(0px,calc(var(--app-radius)_-_0.5rem))]"
+				>
+					<img
+						src={rawUrl}
+						alt={share.name}
+						width={share.width ?? undefined}
+						height={share.height ?? undefined}
+						class="max-h-[72vh] w-auto max-w-full object-contain"
+					/>
+				</div>
+			</Card>
+		{/if}
 		<div class="mt-5 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
 			<div class="min-w-0">
 				<h1 class="text-text text-lg font-semibold tracking-[-0.02em] break-all">
@@ -1311,13 +1435,13 @@
 														/>
 													</button>
 												{:else}
+													{@const entryMeta = fileTypeMeta({ originalName: entry.path })}
+													{@const EntryIcon = entryMeta.icon}
 													<div
 														class="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 px-4 py-2.5 sm:px-5"
 													>
-														<span
-															class="text-overlay0 grid size-8 place-items-center rounded-lg bg-white/[0.04]"
-														>
-															<File class="size-3.5" aria-hidden="true" />
+														<span class="grid size-8 place-items-center rounded-lg bg-white/[0.04]">
+															<EntryIcon class={`size-3.5 ${entryMeta.tone}`} aria-hidden="true" />
 														</span>
 														<div class="min-w-0">
 															<p
@@ -1585,6 +1709,8 @@
 				{/if}
 			{/if}
 		{:else}
+			{@const fileMeta = fileTypeMeta(share)}
+			{@const FileShareIcon = fileMeta.icon}
 			<div
 				class="relative flex min-h-[calc(100dvh-12rem)] items-center justify-center overflow-hidden py-8 sm:py-10"
 			>
@@ -1606,7 +1732,7 @@
 										class="text-mauve font-mono text-[8px] font-semibold tracking-[0.16em] uppercase"
 										>{brand.name} file</span
 									>
-									<FileText class="text-overlay0 size-3.5" />
+									<FileShareIcon class={`size-3.5 ${fileMeta.tone}`} aria-hidden="true" />
 								</div>
 								<div class="min-w-0">
 									<p

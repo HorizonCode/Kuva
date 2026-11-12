@@ -6,7 +6,6 @@
 
 	let {
 		compact = false,
-		kind = 'image',
 		sharePassword,
 		deleteOnRead = false,
 		previewDisabled = false,
@@ -15,7 +14,6 @@
 		disabled = false,
 	}: {
 		compact?: boolean;
-		kind?: 'image' | 'file';
 		sharePassword?: string;
 		deleteOnRead?: boolean;
 		previewDisabled?: boolean;
@@ -30,25 +28,13 @@
 		gallery.tasks.filter((task) => task.status === 'queued' || task.status === 'uploading').length,
 	);
 
-	const copy = $derived(
-		kind === 'image'
-			? {
-					title: 'Drop images here',
-					active: 'Drop to upload',
-					hint: 'or click to browse · paste from clipboard · PNG, JPEG, GIF, WebP, AVIF',
-					accept: 'image/png,image/jpeg,image/gif,image/webp,image/avif',
-					aria: 'Choose images to upload',
-					browse: 'Choose images',
-				}
-			: {
-					title: 'Drop files here',
-					active: 'Drop to host',
-					hint: 'or click to browse · any file type · large files resume automatically',
-					accept: undefined,
-					aria: 'Choose files to upload',
-					browse: 'Choose files',
-				},
-	);
+	const copy = {
+		title: 'Drop images or files here',
+		active: 'Drop to upload',
+		hint: 'or click to browse · images, SVG and any file type · large files resume automatically',
+		aria: 'Choose images or files to upload',
+		browse: 'Choose images or files',
+	};
 
 	function pick(): void {
 		if (disabled) return;
@@ -60,7 +46,7 @@
 		const files = target.files ? Array.from(target.files) : [];
 		target.value = '';
 		if (disabled || !files.length) return;
-		void gallery.uploadFiles(files, kind, {
+		void gallery.uploadFiles(files, {
 			password: sharePassword,
 			deleteOnRead,
 			previewDisabled,
@@ -87,7 +73,7 @@
 		if (disabled) return;
 		const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : [];
 		if (files.length)
-			void gallery.uploadFiles(files, kind, {
+			void gallery.uploadFiles(files, {
 				password: sharePassword,
 				deleteOnRead,
 				previewDisabled,
@@ -165,9 +151,7 @@
 			{disabled
 				? 'Set a share password'
 				: gallery.isUploading
-					? kind === 'image'
-						? 'Add more images'
-						: 'Add more files'
+					? 'Add more uploads'
 					: dragging
 						? copy.active
 						: copy.title}
@@ -190,7 +174,6 @@
 		<input
 			bind:this={input}
 			type="file"
-			accept={copy.accept}
 			multiple
 			class="sr-only"
 			tabindex="-1"

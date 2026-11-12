@@ -37,15 +37,16 @@
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
 	import { detectCodeLanguage, languageName, type CodeLanguage } from '@kuva/code-editor';
+	import { fileTypeMeta } from '$lib/file-icons';
 	import { gallery } from '$lib/realtime/gallery.svelte';
 	import { consumeShareTarget } from '$lib/share-target';
 	import { toasts } from '$lib/toasts.svelte';
 	import { viewerPath } from '$lib/upload-links';
 	import { instance } from '$lib/instance.svelte';
 
-	type Mode = 'image' | 'file' | 'text' | 'link';
+	type Mode = 'upload' | 'text' | 'link';
 
-	let mode = $state<Mode>('image');
+	let mode = $state<Mode>('upload');
 	let text = $state('');
 	let languageChoice = $state('auto');
 	let editorLanguage = $state('plaintext');
@@ -65,16 +66,10 @@
 
 	const modes: Array<{ id: Mode; label: string; icon: typeof ImageIcon; hint: string }> = [
 		{
-			id: 'image',
-			label: 'Images',
-			icon: ImageIcon,
-			hint: 'Drop multiple images at once. Each gets its own link and upload status.',
-		},
-		{
-			id: 'file',
-			label: 'Files',
-			icon: FileText,
-			hint: 'Send any file type with a private download link.',
+			id: 'upload',
+			label: 'Upload',
+			icon: CloudUpload,
+			hint: 'Drop any images or files. Kuva detects each type and gives every item its own link.',
 		},
 		{
 			id: 'text',
@@ -90,25 +85,32 @@
 		},
 	];
 
-	const kindMeta: Record<Mode, { label: string; icon: typeof ImageIcon; chipClass: string }> = {
+	const kindMeta: Record<
+		UploadDTO['kind'],
+		{ label: string; icon: typeof ImageIcon; tone: string; chipClass: string }
+	> = {
 		image: {
 			label: 'Image',
 			icon: ImageIcon,
+			tone: 'text-mauve',
 			chipClass: 'border-mauve/15 bg-mauve/[0.06] text-mauve',
 		},
 		file: {
 			label: 'File',
 			icon: FileText,
+			tone: 'text-yellow',
 			chipClass: 'border-yellow/15 bg-yellow/[0.06] text-yellow',
 		},
 		text: {
 			label: 'Text',
 			icon: Code2,
+			tone: 'text-lavender',
 			chipClass: 'border-lavender/15 bg-lavender/[0.06] text-lavender',
 		},
 		link: {
 			label: 'Link',
 			icon: Link2,
+			tone: 'text-peach',
 			chipClass: 'border-peach/15 bg-peach/[0.06] text-peach',
 		},
 	};
@@ -212,12 +214,13 @@
 			? 'Visitors skip the share page and go straight to the destination.'
 			: mode === 'text'
 				? 'Visitors skip the paste viewer and download the raw text.'
-				: 'Visitors skip the share page and the file downloads immediately.',
+				: 'Visitors skip the share page and go straight to the raw upload.',
 	);
 
 	function modeFormatHint(): string {
-		if (mode === 'image') return 'PNG, JPEG, GIF, WebP, AVIF';
-		if (mode === 'file') return 'Any file type · 25 MiB max · large files resume automatically';
+		if (mode === 'upload') {
+			return 'Images (PNG, JPEG, GIF, WebP, AVIF, SVG) or any file · 25 MiB max';
+		}
 		if (mode === 'text') return 'Plain text or code · 1 MiB max';
 		return previewDisabled
 			? 'Share link redirects straight to the destination'
@@ -336,7 +339,7 @@
 
 			<div
 				class="segmented hide-scrollbar max-w-full self-start overflow-x-auto sm:self-auto"
-				aria-label="Upload type"
+				aria-label="Upload source"
 			>
 				{#each modes as item (item.id)}
 					{@const Icon = item.icon}
@@ -355,19 +358,8 @@
 		</div>
 
 		<div class="p-3 sm:p-5">
-			{#if mode === 'image'}
+			{#if mode === 'upload'}
 				<UploadDropzone
-					kind="image"
-					sharePassword={shareOptions.password}
-					{deleteOnRead}
-					previewDisabled={shareOptions.previewDisabled}
-					expiresAt={shareOptions.expiresAt}
-					maxDownloads={shareOptions.maxDownloads}
-					disabled={!protectionValid || !downloadLimitValid}
-				/>
-			{:else if mode === 'file'}
-				<UploadDropzone
-					kind="file"
 					sharePassword={shareOptions.password}
 					{deleteOnRead}
 					previewDisabled={shareOptions.previewDisabled}
@@ -516,7 +508,7 @@
 					<ShieldCheck class="text-green size-3" aria-hidden="true" />
 					{modeFormatHint()}
 				</span>
-				{#if mode === 'image' || mode === 'file'}
+				{#if mode === 'upload'}
 					<span class="bg-surface2 size-0.5 rounded-full"></span>
 					<span>Multiple files supported</span>
 				{:else if mode === 'text'}
@@ -528,7 +520,7 @@
 				{/if}
 			</div>
 			<span class="text-overlay0 flex items-center gap-1.5 text-[9.5px]">
-				{#if mode === 'image' || mode === 'file'}
+				{#if mode === 'upload'}
 					<kbd class="rounded border border-white/[0.08] bg-white/[0.045] px-1 font-mono text-[9px]"
 						>⌘V</kbd
 					>
@@ -900,7 +892,7 @@
 			<div class="card overflow-hidden">
 				<ul class="divide-y divide-white/[0.045]">
 					{#each recent as upload (upload.id)}
-						{@const meta = kindMeta[upload.kind]}
+						{@const meta = upload.kind === 'file' ? fileTypeMeta(upload) : kindMeta[upload.kind]}
 						{@const Icon = meta.icon}
 						<li class="group flex items-center gap-1 px-2">
 							<a
@@ -919,7 +911,7 @@
 											decoding="async"
 										/>
 									{:else}
-										<Icon class="text-overlay0 size-4" aria-hidden="true" />
+										<Icon class="size-4 {meta.tone}" aria-hidden="true" />
 									{/if}
 								</div>
 								<div class="min-w-0 flex-1">

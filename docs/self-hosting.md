@@ -173,38 +173,40 @@ The manual equivalent for the non-destructive path is `docker compose down --rem
 
 All variables are documented in [`.env.example`](../.env.example). The important ones:
 
-| Variable                                      | Default                    | Purpose                                                                                                     |
-| --------------------------------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `BASE_URL`                                    | `http://localhost:3001`    | Fallback public app/API/image origin until one is set in Admin → Instance → Network.                        |
-| `WEB_ORIGIN`                                  | `http://localhost:3001`    | Fallback credentialed CORS + WebSocket origin. The stored public URL overrides both.                        |
-| `PUBLIC_API_URL`                              | empty                      | API base URL read by the web app. Empty means same-origin; proxy routes API paths.                          |
-| `INTERNAL_API_URL`                            | `http://api:3001`          | Server-side API origin used by SvelteKit share page loads and the unlock action. Dev sets it automatically. |
-| `APP_PORT`                                    | `3001`                     | The single published port for the bundled Caddy proxy.                                                      |
-| `DATABASE_URL`                                | —                          | PostgreSQL URL for the API. Required.                                                                       |
-| `TEST_DATABASE_URL`                           | —                          | Separate database for `bun test`.                                                                           |
-| `REDIS_URL`                                   | `redis://localhost:6379`   | DragonflyDB URL for invitation codes. Compose uses `redis://dragonfly:6379`.                                |
-| `DRAGONFLY_PORT` / `TEST_REDIS_URL`           | `6379` / DB `15`           | Dev container port and the isolated Redis database used by tests.                                           |
-| `SESSION_SECRET`                              | —                          | Signs session/key hashes. Required in production; use `openssl rand -base64 48`.                            |
-| `STORAGE_PATH`                                | `./data/uploads`           | Original and thumbnail directory. Compose overrides to `/data/uploads`.                                     |
-| `STORAGE_LOW_SPACE_PERCENT`                   | `90`                       | Admin warning threshold for uploads-volume usage. Must be between 1 and 100.                                |
-| `SMART_DEVICE`                                | empty                      | Optional uploads block device for SMART checks; empty resolves it from `STORAGE_PATH`.                      |
-| `SMART_DEVICE_TYPE`                           | empty                      | Optional smartctl `-d` type (`scsi`, `sat`, `ata`, `nvme`) when auto-detection fails.                       |
-| `SMART_CHECK_INTERVAL_MS`                     | `900000`                   | Background SMART check interval. A failing result raises an admin warning (minimum 60000).                  |
-| `UPLOADS_HOST_PATH`                           | empty                      | Docker-only host directory bind-mounted at `/data/uploads`; empty uses the `kuva-uploads` named volume.     |
-| `MAX_FILE_SIZE`                               | `26214400` (25 MiB)        | Per-file upload limit. Keep proxy body limits at least as large.                                            |
-| `ALLOWED_TYPES`                               | PNG, JPEG, GIF, WebP, AVIF | MIME allowlist; magic bytes are independently verified.                                                     |
-| `STRIP_METADATA`                              | `true`                     | Re-encodes non-animated images to remove EXIF/GPS.                                                          |
-| `DEFAULT_QUOTA_BYTES`                         | `5368709120` (5 GiB)       | Quota assigned to new users.                                                                                |
-| `SESSION_TTL_DAYS`                            | `30`                       | Session lifetime.                                                                                           |
-| `UPLOAD_RATE_LIMIT` / `UPLOAD_RATE_WINDOW_MS` | `30` / `60000`             | Per-user upload limit.                                                                                      |
-| `LOGIN_RATE_LIMIT`                            | `10`                       | Failed sign-ins per IP+username per five minutes.                                                           |
-| `INVITATION_RATE_LIMIT`                       | `10`                       | Invitation-code checks per IP per five minutes.                                                             |
-| `EXPIRED_CLEANUP_INTERVAL_MS`                 | `60000`                    | How often the cleanup worker sweeps expired uploads.                                                        |
-| `EXPIRED_CLEANUP_BATCH_SIZE`                  | `100`                      | Expired uploads removed per database batch (1–1000).                                                        |
-| `INSTANCE_ID`                                 | random                     | Stable unique id per API replica for NOTIFY de-duplication.                                                 |
-| `NOTIFY_CHANNEL`                              | `kuva_events`              | PostgreSQL channel for cross-instance realtime.                                                             |
+| Variable                                      | Default                         | Purpose                                                                                                     |
+| --------------------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `BASE_URL`                                    | `http://localhost:3001`         | Fallback public app/API/image origin until one is set in Admin → Instance → Network.                        |
+| `WEB_ORIGIN`                                  | `http://localhost:3001`         | Fallback credentialed CORS + WebSocket origin. The stored public URL overrides both.                        |
+| `PUBLIC_API_URL`                              | empty                           | API base URL read by the web app. Empty means same-origin; proxy routes API paths.                          |
+| `INTERNAL_API_URL`                            | `http://api:3001`               | Server-side API origin used by SvelteKit share page loads and the unlock action. Dev sets it automatically. |
+| `APP_PORT`                                    | `3001`                          | The single published port for the bundled Caddy proxy.                                                      |
+| `DATABASE_URL`                                | —                               | PostgreSQL URL for the API. Required.                                                                       |
+| `TEST_DATABASE_URL`                           | —                               | Separate database for `bun test`.                                                                           |
+| `REDIS_URL`                                   | `redis://localhost:6379`        | DragonflyDB URL for invitation codes. Compose uses `redis://dragonfly:6379`.                                |
+| `DRAGONFLY_PORT` / `TEST_REDIS_URL`           | `6379` / DB `15`                | Dev container port and the isolated Redis database used by tests.                                           |
+| `SESSION_SECRET`                              | —                               | Signs session/key hashes. Required in production; use `openssl rand -base64 48`.                            |
+| `STORAGE_PATH`                                | `./data/uploads`                | Original and thumbnail directory. Compose overrides to `/data/uploads`.                                     |
+| `STORAGE_LOW_SPACE_PERCENT`                   | `90`                            | Admin warning threshold for uploads-volume usage. Must be between 1 and 100.                                |
+| `SMART_DEVICE`                                | empty                           | Optional uploads block device for SMART checks; empty resolves it from `STORAGE_PATH`.                      |
+| `SMART_DEVICE_TYPE`                           | empty                           | Optional smartctl `-d` type (`scsi`, `sat`, `ata`, `nvme`) when auto-detection fails.                       |
+| `SMART_CHECK_INTERVAL_MS`                     | `900000`                        | Background SMART check interval. A failing result raises an admin warning (minimum 60000).                  |
+| `UPLOADS_HOST_PATH`                           | empty                           | Docker-only host directory bind-mounted at `/data/uploads`; empty uses the `kuva-uploads` named volume.     |
+| `MAX_FILE_SIZE`                               | `26214400` (25 MiB)             | Per-file upload limit. Keep proxy body limits at least as large.                                            |
+| `ALLOWED_TYPES`                               | PNG, JPEG, GIF, WebP, AVIF, SVG | MIME allowlist; file signatures are independently verified.                                                 |
+| `STRIP_METADATA`                              | `true`                          | Re-encodes non-animated images to remove EXIF/GPS.                                                          |
+| `DEFAULT_QUOTA_BYTES`                         | `5368709120` (5 GiB)            | Quota assigned to new users.                                                                                |
+| `SESSION_TTL_DAYS`                            | `30`                            | Session lifetime.                                                                                           |
+| `UPLOAD_RATE_LIMIT` / `UPLOAD_RATE_WINDOW_MS` | `30` / `60000`                  | Per-user upload limit.                                                                                      |
+| `LOGIN_RATE_LIMIT`                            | `10`                            | Failed sign-ins per IP+username per five minutes.                                                           |
+| `INVITATION_RATE_LIMIT`                       | `10`                            | Invitation-code checks per IP per five minutes.                                                             |
+| `EXPIRED_CLEANUP_INTERVAL_MS`                 | `60000`                         | How often the cleanup worker sweeps expired uploads.                                                        |
+| `EXPIRED_CLEANUP_BATCH_SIZE`                  | `100`                           | Expired uploads removed per database batch (1–1000).                                                        |
+| `INSTANCE_ID`                                 | random                          | Stable unique id per API replica for NOTIFY de-duplication.                                                 |
+| `NOTIFY_CHANNEL`                              | `kuva_events`                   | PostgreSQL channel for cross-instance realtime.                                                             |
 
 `NODE_ENV=production` makes `SESSION_SECRET` mandatory and prevents the development fallback. Cookies become `Secure` when the effective public origin uses `https://`.
+
+If your existing `.env` pins `ALLOWED_TYPES`, add `image/svg+xml` to that list to enable SVG uploads.
 
 At startup the API logs a SMART preflight result. It checks whether `smartctl` is available (with `diskutil` as the macOS fallback) and whether the uploads block device is a readable block device. A failed check is logged as a warning and does not prevent the API from starting; scheduled SMART checks report `unavailable` until the host is configured.
 
@@ -216,7 +218,7 @@ services:
     devices:
       - ${SMART_DEVICE:-/dev/sda}:${SMART_DEVICE:-/dev/sda}
     group_add:
-      - "${SMART_DEVICE_GID:-6}"
+      - '${SMART_DEVICE_GID:-6}'
 ```
 
 Set `SMART_DEVICE` in `.env` to the host device behind the uploads directory (for example `/dev/sda`). The override also accepts `SMART_DEVICE_GID`; it defaults to `6`, the `disk` group on Debian and Ubuntu. Check the device and group with `lsblk` and `ls -l /dev/sda`. `docker compose up -d --build` merges `docker-compose.override.yml` automatically.

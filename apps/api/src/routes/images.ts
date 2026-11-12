@@ -48,6 +48,18 @@ export interface ImageRouteDeps {
 
 const SHORT_ID_RE = /^[23456789A-HJ-NP-Za-hj-np-z]{4,12}$/;
 
+// SVG is an active document format. Sandboxing it in the unique origin, with
+// no scripts or network loads, makes direct navigation as safe as the <img>
+// preview. Inline data: images still work for self-contained SVGs.
+const SVG_CONTENT_SECURITY_POLICY =
+	"default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox";
+
+function svgResponseHeaders(upload: UploadRow): Record<string, string> {
+	return upload.mimeType === 'image/svg+xml'
+		? { 'content-security-policy': SVG_CONTENT_SECURITY_POLICY }
+		: {};
+}
+
 const BRAND_MARK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="106 106 300 300">
 	<defs>
 		<linearGradient id="kuva-share-logo-gradient" gradientUnits="userSpaceOnUse" x1="119" y1="119" x2="393" y2="393">
@@ -406,10 +418,7 @@ function socialCardFontFamily(family: string | null | undefined, fallback: strin
 async function socialCardFont(settings: InstanceSettingsDTO): Promise<SocialCardFont> {
 	if (settings.font === 'custom' && settings.customFont) {
 		const custom = settings.customFont;
-		const file = await socialCardTtf(
-			instanceFontPath(custom.version),
-			`custom-${custom.version}`,
-		);
+		const file = await socialCardTtf(instanceFontPath(custom.version), `custom-${custom.version}`);
 		if (file) {
 			return { family: socialCardFontFamily(custom.family, 'sans'), file };
 		}
@@ -417,16 +426,12 @@ async function socialCardFont(settings: InstanceSettingsDTO): Promise<SocialCard
 
 	switch (settings.font) {
 		case 'unbounded': {
-			const file = await existingFontFile(
-				join(SOCIAL_CARD_FONT_DIR, 'unbounded-latin.ttf'),
-			);
+			const file = await existingFontFile(join(SOCIAL_CARD_FONT_DIR, 'unbounded-latin.ttf'));
 			if (file) return { family: 'Unbounded', file };
 			break;
 		}
 		case 'mono': {
-			const file = await existingFontFile(
-				join(SOCIAL_CARD_FONT_DIR, 'space-mono-latin-700.ttf'),
-			);
+			const file = await existingFontFile(join(SOCIAL_CARD_FONT_DIR, 'space-mono-latin-700.ttf'));
 			if (file) return { family: 'Space Mono', file };
 			const fallback = await existingFontFile(
 				'/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf',
@@ -435,9 +440,7 @@ async function socialCardFont(settings: InstanceSettingsDTO): Promise<SocialCard
 			break;
 		}
 		case 'serif': {
-			const file = await existingFontFile(
-				'/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf',
-			);
+			const file = await existingFontFile('/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf');
 			if (file) return { family: 'DejaVu Serif', file };
 			return { family: 'Georgia', file: null };
 		}
@@ -989,11 +992,7 @@ function isRestricted(upload: UploadRow): boolean {
 	return isProtected(upload) || upload.deleteOnRead;
 }
 
-function restrictedPreview(
-	upload: UploadRow,
-	pageUrl: string,
-	fontVersion: string,
-): PagePreview {
+function restrictedPreview(upload: UploadRow, pageUrl: string, fontVersion: string): PagePreview {
 	const label = shareLabel(upload.kind);
 	const title = `${isProtected(upload) ? 'Protected' : 'One-time'} ${label}`;
 	const description = isProtected(upload)
@@ -1356,6 +1355,7 @@ function attachment(file: Bun.BunFile, upload: UploadRow, inline = false): Respo
 			'x-content-type-options': 'nosniff',
 			'content-disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(upload.originalName)}`,
 			vary: 'Accept, User-Agent',
+			...svgResponseHeaders(upload),
 		},
 	});
 }
@@ -1403,6 +1403,7 @@ function partialFileResponse(
 			'x-content-type-options': 'nosniff',
 			'content-disposition': `inline; filename*=UTF-8''${encodeURIComponent(upload.originalName)}`,
 			vary: 'Accept, User-Agent',
+			...svgResponseHeaders(upload),
 		},
 	});
 }
@@ -1425,6 +1426,7 @@ function binaryResponse(
 				'x-content-type-options': 'nosniff',
 				'content-disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(upload.originalName)}`,
 				vary: 'Accept, User-Agent',
+				...svgResponseHeaders(upload),
 			},
 		},
 	);
@@ -1570,6 +1572,7 @@ async function imageResponse(
 			vary: 'Accept, User-Agent',
 			'x-content-type-options': 'nosniff',
 			'content-disposition': `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(upload.originalName)}`,
+			...svgResponseHeaders(upload),
 		},
 	});
 }

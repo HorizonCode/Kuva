@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
-	import { CloudUpload, FileImage, X } from '@lucide/svelte';
+	import { CloudUpload, X } from '@lucide/svelte';
 	import { fade } from 'svelte/transition';
 	import MorphText from '$lib/components/MorphText.svelte';
+	import { fileTypeMeta } from '$lib/file-icons';
 	import { gallery } from '$lib/realtime/gallery.svelte';
 	import { toasts } from '$lib/toasts.svelte';
 	import { cn } from '$lib/utils';
@@ -190,8 +191,10 @@
 		</div>
 		<ul class="max-h-36 space-y-1.5 overflow-y-auto">
 			{#each gallery.tasks as task (task.id)}
+				{@const fileMeta = fileTypeMeta({ originalName: task.name })}
+				{@const FileTaskIcon = fileMeta.icon}
 				<li class="flex items-center gap-2 rounded-lg bg-white/[0.035] px-2 py-1.5">
-					<FileImage class="text-overlay0 size-3.5 shrink-0" aria-hidden="true" />
+					<FileTaskIcon class={cn('size-3.5 shrink-0', fileMeta.tone)} aria-hidden="true" />
 					<span class="text-subtext0 min-w-0 flex-1 truncate text-[11px]">{task.name}</span>
 					<span
 						class={cn(
