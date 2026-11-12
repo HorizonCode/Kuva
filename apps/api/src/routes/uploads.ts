@@ -23,7 +23,7 @@ import { ApiError, forbidden, notFound } from '../lib/errors';
 import { detectImageType, assertAllowedImage } from '../lib/image';
 import type { RateLimiter } from '../lib/rate-limit';
 import { authPlugin } from '../realtime/auth';
-import type { RealtimeHub } from '@kuva/lib';
+import type { RealtimeHub } from '@kuva/realtime';
 import type { SystemStatsBroadcaster } from '../services/stats';
 import {
 	deleteUploadWithToken,

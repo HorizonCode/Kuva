@@ -9,6 +9,7 @@
 		"check": "tsc --noEmit"
 	},
 	"dependencies": {
-		"@kuva/lib": "workspace:*"
+		"@kuva/lib": "workspace:*",
+		"@kuva/realtime": "workspace:*"
 	}
 }

@@ -76,8 +76,9 @@ import { toPasskeyDTO, toSessionDTO, toUserDTO } from '../lib/dto';
 import { ApiError, isUniqueViolation, unauthorized } from '../lib/errors';
 import { authPlugin } from '../realtime/auth';
 import { getInstanceSettings, normalizeInstanceSettings } from '../services/instance';
+import { publishUserUpdate } from '../services/admin';
 import { recordAudit } from '../services/audit';
-import type { RealtimeHub } from '@kuva/lib';
+import type { RealtimeHub } from '@kuva/realtime';
 import type { RateLimiter } from '../lib/rate-limit';
 
 export interface AuthRouteDeps {
@@ -531,6 +532,7 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
 					return row;
 				});
 				await recordAudit({ actor: updated, action: 'auth.2fa_enabled' });
+				await publishUserUpdate(deps.hub, updated.id);
 				return { recoveryCodes, user: toUserDTO(updated) };
 			},
 			{
@@ -592,6 +594,7 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
 						.where(eq(twoFactorRecoveryCodes.userId, fresh.id));
 				});
 				await recordAudit({ actor: fresh, action: 'auth.2fa_disabled' });
+				await publishUserUpdate(deps.hub, fresh.id);
 				return { ok: true };
 			},
 			{

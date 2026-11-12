@@ -6,6 +6,7 @@ import {
 	db,
 	listInvitations,
 	pingInvitationStore,
+	publishQuota,
 	revokeInvitation,
 } from '@kuva/lib';
 import { apiKeys, sessions, twoFactorRecoveryCodes, users } from '@kuva/lib';
@@ -20,12 +21,13 @@ import {
 import { toApiKeyDTO } from '../lib/dto';
 import { ApiError, notFound } from '../lib/errors';
 import { authPlugin } from '../realtime/auth';
-import type { RealtimeHub } from '@kuva/lib';
+import type { RealtimeHub } from '@kuva/realtime';
 import {
 	collectAdminSystemSnapshot,
 	getAdminUser,
 	listAdminActivity,
 	listAdminUsers,
+	publishUserUpdate,
 } from '../services/admin';
 import { listAuditEvents, recordAudit } from '../services/audit';
 import { collectSystemStats, type SystemStatsBroadcaster } from '../services/stats';
@@ -41,11 +43,6 @@ export interface AdminRouteDeps {
 	hub: RealtimeHub;
 	stats: SystemStatsBroadcaster;
 	smart: SmartHealthMonitor;
-}
-
-async function publishUserUpdate(deps: AdminRouteDeps, userId: string): Promise<void> {
-	const user = await getAdminUser(userId);
-	if (user) await deps.hub.publishToAdmins(createEvent('user.updated', { user }));
 }
 
 export function createAdminRoutes(deps: AdminRouteDeps) {
@@ -148,7 +145,13 @@ export function createAdminRoutes(deps: AdminRouteDeps) {
 					}
 				}
 
-				await publishUserUpdate(deps, updated.id);
+				await publishUserUpdate(deps.hub, updated.id);
+				if (body.quotaBytes !== undefined) await publishQuota(deps.hub, updated.id);
+				if (body.role !== undefined && body.role !== target.role) {
+					// Channel subscriptions are fixed at connect time; reconnect so the
+					// user joins or leaves the admin channel under their new role.
+					deps.hub.disconnectUser(updated.id);
+				}
 				await recordAudit({
 					actor,
 					action: 'admin.user_updated',
@@ -273,7 +276,7 @@ export function createAdminRoutes(deps: AdminRouteDeps) {
 					targetId: target.id,
 					targetLabel: target.username,
 				});
-				await publishUserUpdate(deps, target.id);
+				await publishUserUpdate(deps.hub, target.id);
 				return await getAdminUser(target.id);
 			},
 			{

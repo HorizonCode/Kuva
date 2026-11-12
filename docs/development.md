@@ -154,7 +154,8 @@ packages/
   captcha/             self-hosted proof-of-work, browser preflight checks and Svelte check box
   postgres/            pooled Bun SQL + Drizzle connector
   redis/               ioredis connector for DragonflyDB
-  lib/                 backend config, DB schema, storage, realtime, invites, quota, expiry sweep
+  realtime/            WebSocket hub and PostgreSQL LISTEN/NOTIFY bridge
+  lib/                 backend config, DB schema, storage, invites, quota, expiry sweep
 docker/                API/cleanup/web Dockerfiles, Caddyfile, dev test-database init
 install.sh             Curl-friendly bootstrap for the Node installer
 scripts/installer/     Node.js + Inquirer installer (prompts, secrets, build, health-check)

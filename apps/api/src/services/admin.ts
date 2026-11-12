@@ -1,8 +1,14 @@
 import type { AdminActivityDTO, AdminSystemDTO, AdminUserDTO, UploadKind } from '@kuva/shared';
-import { UPLOAD_KINDS, UPLOAD_SOURCES, UPLOAD_STATUSES } from '@kuva/shared';
+import {
+	UPLOAD_KINDS,
+	UPLOAD_SOURCES,
+	UPLOAD_STATUSES,
+	createEvent,
+} from '@kuva/shared';
 import { and, desc, eq, ilike, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { config, db } from '@kuva/lib';
 import { uploads, users } from '@kuva/lib';
+import type { RealtimeHub } from '@kuva/realtime';
 import { toAdminActivityDTO, toAdminUserDTO } from '../lib/dto';
 import { inspectUploadDisk } from './storage-health';
 import type { SmartHealthMonitor } from './smart-health';
@@ -44,6 +50,15 @@ export async function getAdminUser(userId: string): Promise<AdminUserDTO | null>
 		.limit(1);
 
 	return row ? toAdminUserDTO(row.user, Number(row.uploadCount), row.lastUploadAt ?? null) : null;
+}
+
+/** Broadcast a fresh user snapshot to admins and the affected user's open tabs. */
+export async function publishUserUpdate(hub: RealtimeHub, userId: string): Promise<void> {
+	const user = await getAdminUser(userId);
+	if (!user) return;
+	const event = createEvent('user.updated', { user });
+	await hub.publishToAdmins(event);
+	await hub.publishToUser(userId, event);
 }
 
 export interface AdminActivityOptions {

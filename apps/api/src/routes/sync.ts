@@ -6,7 +6,7 @@ import { uploads, users } from '@kuva/lib';
 import { config } from '@kuva/lib';
 import { toUploadDTO, toUserDTO } from '../lib/dto';
 import { authPlugin } from '../realtime/auth';
-import type { RealtimeHub } from '@kuva/lib';
+import type { RealtimeHub } from '@kuva/realtime';
 import { collectSystemStats } from '../services/stats';
 
 export interface SyncRouteDeps {

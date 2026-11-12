@@ -29,10 +29,10 @@ import {
 	users,
 	writeOriginal,
 	writeThumbnail,
-	type RealtimeHub,
 	type UploadRow,
 	type UserRow,
 } from '@kuva/lib';
+import type { RealtimeHub } from '@kuva/realtime';
 import { hashDeleteToken, hashPassword, validatePassword, verifyPassword } from '../lib/auth';
 import { toUploadDTO } from '../lib/dto';
 import { ApiError, forbidden, isUniqueViolation, notFound, unauthorized } from '../lib/errors';

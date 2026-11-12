@@ -10,7 +10,7 @@ import {
 	type UploadRow,
 } from './db/schema';
 import { publishQuota } from './quota';
-import type { RealtimeHub } from './realtime/hub';
+import type { RealtimeHub } from '@kuva/realtime';
 import { removeUploadFiles, removeUploadSessionFile } from './storage';
 
 export interface ExpirySweepOptions {

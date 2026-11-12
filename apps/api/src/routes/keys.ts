@@ -18,7 +18,7 @@ import { createApiKey } from '../lib/auth';
 import { toApiKeyDTO } from '../lib/dto';
 import { ApiError } from '../lib/errors';
 import { authPlugin } from '../realtime/auth';
-import type { RealtimeHub } from '@kuva/lib';
+import type { RealtimeHub } from '@kuva/realtime';
 
 export interface KeyRouteDeps {
 	hub: RealtimeHub;

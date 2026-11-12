@@ -2,7 +2,7 @@ import { createEvent, type QuotaDTO } from '@kuva/shared';
 import { eq } from 'drizzle-orm';
 import { db } from './db/client';
 import { users } from './db/schema';
-import type { RealtimeHub } from './realtime/hub';
+import type { RealtimeHub } from '@kuva/realtime';
 
 export async function getQuotaForUser(userId: string): Promise<QuotaDTO | null> {
 	const [row] = await db

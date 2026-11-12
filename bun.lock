@@ -27,6 +27,7 @@
         "@elysiajs/swagger": "^1.3.1",
         "@kuva/captcha": "workspace:*",
         "@kuva/lib": "workspace:*",
+        "@kuva/realtime": "workspace:*",
         "@kuva/shared": "workspace:*",
         "@simplewebauthn/server": "^14.1.0",
         "@sinclair/typebox": "^0.34.52",
@@ -47,6 +48,7 @@
       "version": "1.0.0",
       "dependencies": {
         "@kuva/lib": "workspace:*",
+        "@kuva/realtime": "workspace:*",
       },
     },
     "apps/web": {
@@ -143,6 +145,7 @@
       "version": "1.0.0",
       "dependencies": {
         "@kuva/postgres": "workspace:*",
+        "@kuva/realtime": "workspace:*",
         "@kuva/redis": "workspace:*",
         "@kuva/shared": "workspace:*",
         "drizzle-orm": "^0.45.4",
@@ -154,6 +157,14 @@
       "version": "1.0.0",
       "dependencies": {
         "drizzle-orm": "^0.45.4",
+      },
+    },
+    "packages/realtime": {
+      "name": "@kuva/realtime",
+      "version": "1.0.0",
+      "dependencies": {
+        "@kuva/shared": "workspace:*",
+        "postgres": "^4.0.0",
       },
     },
     "packages/redis": {
@@ -373,6 +384,8 @@
     "@kuva/lib": ["@kuva/lib@workspace:packages/lib"],
 
     "@kuva/postgres": ["@kuva/postgres@workspace:packages/postgres"],
+
+    "@kuva/realtime": ["@kuva/realtime@workspace:packages/realtime"],
 
     "@kuva/redis": ["@kuva/redis@workspace:packages/redis"],
 

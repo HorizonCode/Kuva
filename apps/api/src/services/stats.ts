@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import { db } from '@kuva/lib';
 import { uploads, users } from '@kuva/lib';
 import { toSystemStats } from '../lib/dto';
-import type { RealtimeHub } from '@kuva/lib';
+import type { RealtimeHub } from '@kuva/realtime';
 
 export async function collectSystemStats(activeConnections: number): Promise<SystemStats> {
 	const [uploadAggregate] = await db

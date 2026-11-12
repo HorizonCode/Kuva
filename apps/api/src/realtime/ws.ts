@@ -6,7 +6,7 @@ import {
 } from '@kuva/shared';
 import { Elysia } from 'elysia';
 import { authPlugin } from './auth';
-import type { RealtimeHub } from '@kuva/lib';
+import type { RealtimeHub } from '@kuva/realtime';
 import type { SystemStatsBroadcaster } from '../services/stats';
 
 export interface RealtimeRouteDeps {

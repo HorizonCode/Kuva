@@ -13,6 +13,9 @@ export function startRealtime(): void {
 		admin.bind(realtime);
 
 		realtime.onAny((event) => {
+			if (event.type === 'user.updated' && event.payload.user.id === auth.user?.id) {
+				auth.setUser(event.payload.user);
+			}
 			if (event.type === 'session.revoked' && event.payload.sessionId === auth.sessionId) {
 				auth.clear();
 				realtime.disconnect();

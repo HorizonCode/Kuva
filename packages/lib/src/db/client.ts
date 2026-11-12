@@ -4,7 +4,7 @@ import * as schema from './schema';
 
 /**
  * Bun's built-in SQL client manages the main pool. The LISTEN connection lives
- * in realtime/bridge.ts and is deliberately separate (max: 1, long lived).
+ * in @kuva/realtime's bridge and is deliberately separate (max: 1, long lived).
  */
 const connector = createPostgresConnector(config.databaseUrl, schema, {
 	max: 10,

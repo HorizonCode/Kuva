@@ -2,7 +2,7 @@ import { createEvent } from '@kuva/shared';
 import { eq, sql } from 'drizzle-orm';
 import { db } from '@kuva/lib';
 import { uploads } from '@kuva/lib';
-import type { RealtimeHub } from '@kuva/lib';
+import type { RealtimeHub } from '@kuva/realtime';
 
 interface ViewEntry {
 	ownerId: string;

@@ -3,13 +3,12 @@ import {
 	config,
 	ensureStorage,
 	getTrashRetentionDays,
-	NotifyBridge,
-	RealtimeHub,
 	sweepAuditEvents,
 	sweepExpiredUploads,
 	sweepExpiredUploadSessions,
 	sweepTrashedUploads,
 } from '@kuva/lib';
+import { NotifyBridge, RealtimeHub } from '@kuva/realtime';
 
 /**
  * Dedicated container/process that reclaims expired uploads. Expired links stop
@@ -17,7 +16,11 @@ import {
  * quota usage shortly afterwards.
  */
 const hub = new RealtimeHub(`${config.instanceId}-cleanup`);
-const bridge = new NotifyBridge((topics, event) => hub.deliverLocal(event, topics), hub.instanceId);
+const bridge = new NotifyBridge(
+	(topics, event) => hub.deliverLocal(event, topics),
+	hub.instanceId,
+	{ databaseUrl: config.databaseUrl, channel: config.notifyChannel },
+);
 hub.setBridge(bridge);
 
 let timer: ReturnType<typeof setInterval> | null = null;

@@ -6,9 +6,13 @@ import {
 	type RealtimeEvent,
 } from '@kuva/shared';
 import postgres from 'postgres';
-import { config } from '../env';
 
 type Listener = (topics: RealtimeChannel[], event: RealtimeEvent) => void;
+
+export interface NotifyBridgeOptions {
+	databaseUrl: string;
+	channel: string;
+}
 
 function isTopic(value: unknown): value is RealtimeChannel {
 	return typeof value === 'string' && (value === 'admin' || value.startsWith('user:'));
@@ -43,23 +47,24 @@ export class NotifyBridge {
 	constructor(
 		private readonly onRemoteEvent: Listener,
 		private readonly instanceId: string,
+		private readonly options: NotifyBridgeOptions,
 	) {}
 
 	async start(): Promise<void> {
 		if (this.started || this.stopped) return;
 		this.started = true;
-		this.listener = postgres(config.databaseUrl, {
+		this.listener = postgres(this.options.databaseUrl, {
 			max: 1,
 			idle_timeout: 0,
 			connect_timeout: 10,
 			onnotice: () => undefined,
 		});
-		await this.listener.listen(config.notifyChannel, (payload) => {
+		await this.listener.listen(this.options.channel, (payload) => {
 			const envelope = parseEnvelope(payload);
 			if (!envelope || envelope.source === this.instanceId) return;
 			this.onRemoteEvent(envelope.topics, envelope.event);
 		});
-		console.log(`[kuva] listening for realtime events on "${config.notifyChannel}"`);
+		console.log(`[kuva] listening for realtime events on "${this.options.channel}"`);
 	}
 
 	async publish(envelope: NotifyEnvelope): Promise<void> {
@@ -73,14 +78,14 @@ export class NotifyBridge {
 			return;
 		}
 
-		this.notifier ??= postgres(config.databaseUrl, {
+		this.notifier ??= postgres(this.options.databaseUrl, {
 			max: 1,
 			idle_timeout: 30,
 			connect_timeout: 10,
 			onnotice: () => undefined,
 		});
 
-		await this.notifier`select pg_notify(${config.notifyChannel}, ${payload})`;
+		await this.notifier`select pg_notify(${this.options.channel}, ${payload})`;
 	}
 
 	async stop(): Promise<void> {

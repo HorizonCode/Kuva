@@ -8,8 +8,7 @@ import { kuvaDocsThemeConfig } from './docs-theme';
 import { config } from '@kuva/lib';
 import { ApiError } from './lib/errors';
 import { RateLimiter } from './lib/rate-limit';
-import { NotifyBridge } from '@kuva/lib';
-import { RealtimeHub } from '@kuva/lib';
+import { NotifyBridge, RealtimeHub } from '@kuva/realtime';
 import { createRealtimeRoutes } from './realtime/ws';
 import { createAdminRoutes } from './routes/admin';
 import { createAuthRoutes } from './routes/auth';
@@ -32,6 +31,7 @@ export function createApp() {
 	const bridge = new NotifyBridge(
 		(topics, event) => hub.deliverLocal(event, topics),
 		config.instanceId,
+		{ databaseUrl: config.databaseUrl, channel: config.notifyChannel },
 	);
 	hub.setBridge(bridge);
 

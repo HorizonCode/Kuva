@@ -24,7 +24,7 @@ import {
 	unlockCookie,
 } from '../lib/share-crypto';
 import { readOriginalFile, readThumbnailFile } from '@kuva/lib';
-import type { RealtimeHub } from '@kuva/lib';
+import type { RealtimeHub } from '@kuva/realtime';
 import { claimDownload, consumeUploadOnce, findPublicUploadByShortId } from '../services/uploads';
 import {
 	archiveFormat,
