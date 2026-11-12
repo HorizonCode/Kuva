@@ -1,4 +1,5 @@
 <script lang="ts">
+	import MorphText from '$lib/components/MorphText.svelte';
 	import { realtime } from '$lib/realtime/client.svelte';
 	import { cn } from '$lib/utils';
 
@@ -37,7 +38,7 @@
 			class:text-green={realtime.status === 'connected'}
 			aria-live="polite"
 		>
-			{label}
+			<MorphText text={label} scale={false} />
 		</span>
 	{/if}
 </div>

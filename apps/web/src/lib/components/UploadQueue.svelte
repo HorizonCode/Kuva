@@ -1,9 +1,19 @@
 <script lang="ts">
-import { Check, Copy, ExternalLink, FileImage, FileText, RotateCcw, Settings2, X } from '@lucide/svelte';
+	import {
+		Check,
+		Copy,
+		ExternalLink,
+		FileImage,
+		FileText,
+		RotateCcw,
+		Settings2,
+		X,
+	} from '@lucide/svelte';
 	import { formatBytes, type UploadDTO } from '@kuva/shared';
 	import { gallery, type UploadTask } from '$lib/realtime/gallery.svelte';
 	import { viewerPath } from '$lib/upload-links';
 	import { cn } from '$lib/utils';
+	import MorphText from '$lib/components/MorphText.svelte';
 	import { Progress } from '$lib/components/ui/progress';
 	import ProgressRing from './ProgressRing.svelte';
 
@@ -130,7 +140,7 @@ import { Check, Copy, ExternalLink, FileImage, FileText, RotateCcw, Settings2, X
 									statusClass(task),
 								)}
 							>
-								{statusLabel(task)}
+								<MorphText text={statusLabel(task)} scale={false} />
 							</span>
 							<button
 								type="button"

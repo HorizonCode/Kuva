@@ -17,6 +17,7 @@
 	import { auth } from '$lib/auth.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
+	import MorphText from '$lib/components/MorphText.svelte';
 	import Sheet from '$lib/components/Sheet.svelte';
 	import { Button as UiButton } from '$lib/components/ui/button';
 	import { Checkbox } from '$lib/components/ui/checkbox';
@@ -183,7 +184,8 @@
 		resettingTwoFactorFor = user.id;
 		try {
 			const { data, error } = await getApi().api.admin.users({ id: user.id })['2fa'].delete();
-			if (error || !data) throw new Error(apiErrorMessage(error, 'Could not reset two-factor authentication.'));
+			if (error || !data)
+				throw new Error(apiErrorMessage(error, 'Could not reset two-factor authentication.'));
 			admin.upsert(data);
 			toasts.success('Two-factor reset', user.username);
 		} catch (error) {
@@ -312,16 +314,18 @@
 											<p class="text-text flex items-center gap-1.5 font-medium">
 												{user.username}
 												{#if user.twoFactorEnabled}
-													<span class="border-green/25 bg-green/8 text-green rounded border px-1 py-0.5 text-[7px] font-semibold uppercase">2FA</span>
+													<span
+														class="border-green/25 bg-green/8 text-green rounded border px-1 py-0.5 text-[7px] font-semibold uppercase"
+														>2FA</span
+													>
 												{/if}
 												{#if user.id === auth.user?.id}
 													<span class="text-overlay0 text-[8px] font-normal">(you)</span>
 												{/if}
 											</p>
 											<p class="text-overlay0 text-[9.5px]">
-												{user.disabled ? 'Disabled' : 'Active'} · joined {relativeTime(
-													user.createdAt,
-												)}
+												<MorphText text={user.disabled ? 'Disabled' : 'Active'} scale={false} /> · joined
+												{relativeTime(user.createdAt)}
 											</p>
 										</div>
 									</div>
@@ -335,14 +339,14 @@
 												: 'border-surface1/50 bg-surface0/40 text-subtext0',
 										)}
 									>
-										{user.role}
+										<MorphText text={user.role} scale={false} />
 									</span>
 								</td>
 								<td class="px-4 py-3">
 									<div class="w-28">
 										<div class="text-overlay0 flex items-center justify-between text-[9px]">
-											<span>{formatBytes(user.storageUsedBytes)}</span>
-											<span>{formatBytes(user.quotaBytes)}</span>
+											<span><MorphText text={formatBytes(user.storageUsedBytes)} /></span>
+											<span><MorphText text={formatBytes(user.quotaBytes)} /></span>
 										</div>
 										<div class="bg-surface1/70 mt-1 h-1 overflow-hidden rounded-full">
 											<div
@@ -352,7 +356,9 @@
 										</div>
 									</div>
 								</td>
-								<td class="text-subtext0 px-4 py-3 tabular-nums">{user.uploadCount}</td>
+								<td class="text-subtext0 px-4 py-3 tabular-nums">
+									<MorphText text={String(user.uploadCount)} />
+								</td>
 								<td class="text-subtext0 px-4 py-3">
 									{user.lastUploadAt ? relativeTime(user.lastUploadAt) : '—'}
 								</td>

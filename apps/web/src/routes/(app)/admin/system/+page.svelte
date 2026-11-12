@@ -15,8 +15,8 @@
 	} from '@lucide/svelte';
 	import { UPLOAD_SOURCE_LABELS, formatBytes, relativeTime } from '@kuva/shared';
 	import { uploadKindMeta, uploadStatusMeta } from '$lib/admin-meta';
-	import AnimatedNumber from '$lib/components/AnimatedNumber.svelte';
 	import Button from '$lib/components/Button.svelte';
+	import MorphText from '$lib/components/MorphText.svelte';
 	import { admin } from '$lib/realtime/admin.svelte';
 	import { realtime } from '$lib/realtime/client.svelte';
 	import { cn } from '$lib/utils';
@@ -117,10 +117,10 @@
 		totalQuota > 0 ? Math.min(100, (totalStorage / totalQuota) * 100) : 0,
 	);
 	const metrics = $derived([
-		{ label: 'Uploads', value: totalUploads, icon: Upload, format: undefined },
-		{ label: 'Views', value: system?.totalViews ?? 0, icon: Eye, format: undefined },
-		{ label: 'Protected', value: system?.protectedUploads ?? 0, icon: Lock, format: undefined },
-		{ label: 'Expiring', value: system?.expiringUploads ?? 0, icon: Clock, format: undefined },
+		{ label: 'Uploads', value: totalUploads, icon: Upload },
+		{ label: 'Views', value: system?.totalViews ?? 0, icon: Eye },
+		{ label: 'Protected', value: system?.protectedUploads ?? 0, icon: Lock },
+		{ label: 'Expiring', value: system?.expiringUploads ?? 0, icon: Clock },
 	]);
 
 	const disk = $derived(system?.disk ?? null);
@@ -328,12 +328,9 @@
 						<span class={cn('size-2 rounded-full', overallOk ? 'bg-green' : 'bg-red')}></span>
 						<h3
 							id="system-health-title"
-							class={cn(
-								'text-[18px] font-semibold tracking-[-0.035em]',
-								!overallOk && 'text-red',
-							)}
+							class={cn('text-[18px] font-semibold tracking-[-0.035em]', !overallOk && 'text-red')}
 						>
-							{overallOk ? 'Operational' : 'Attention needed'}
+							<MorphText text={overallOk ? 'Operational' : 'Attention needed'} scale={false} />
 						</h3>
 					</div>
 					<p class="text-overlay0 mt-2 max-w-52 text-[10.5px] leading-5">{overallDetail}</p>
@@ -362,15 +359,14 @@
 								<div class="min-w-0">
 									<p class="stat-label">{service.label}</p>
 									<p class="mt-1 flex items-center gap-1.5 text-[10.5px]">
-										<span
-											class={cn(
-												'size-1.5 shrink-0 rounded-full',
-												tone.dot,
-											)}
-										></span>
-										<span class={tone.text}>
-											{service.detail}
-										</span>
+										<span class={cn('size-1.5 shrink-0 rounded-full', tone.dot)}></span>
+										{#if service.label === 'Realtime'}
+											<MorphText text={service.detail} class={tone.text} scale={false} />
+										{:else}
+											<span class={tone.text}>
+												{service.detail}
+											</span>
+										{/if}
 									</p>
 								</div>
 							</div>
@@ -382,6 +378,7 @@
 			<div class="grid grid-cols-2 border-t border-white/[0.055] lg:grid-cols-4">
 				{#each metrics as metric, index (metric.label)}
 					{@const Icon = metric.icon}
+					{@const displayValue = metric.value.toLocaleString()}
 					<div
 						class={cn(
 							'p-4 sm:px-5',
@@ -395,7 +392,7 @@
 							<p class="stat-label">{metric.label}</p>
 						</div>
 						<p class="mt-2 text-[23px] leading-none font-semibold tracking-[-0.045em] tabular-nums">
-							<AnimatedNumber value={metric.value} format={metric.format} />
+							<MorphText text={displayValue} />
 						</p>
 					</div>
 				{/each}
@@ -416,9 +413,7 @@
 						<HardDrive class="size-4" aria-hidden="true" />
 					</span>
 					<div>
-						<h3 id="storage-title" class="text-[13px] font-semibold tracking-[-0.02em]">
-							Storage
-						</h3>
+						<h3 id="storage-title" class="text-[13px] font-semibold tracking-[-0.02em]">Storage</h3>
 						<p class="text-overlay0 mt-1 text-[10.5px] leading-5">
 							Uploads volume, SMART health and content mix.
 						</p>
@@ -455,22 +450,22 @@
 							<div>
 								<p class="text-overlay0 text-[9px]">Capacity</p>
 								<p class="mt-1 text-[14px] font-semibold tabular-nums">
-									{formatBytes(disk.totalBytes)}
+									<MorphText text={formatBytes(disk.totalBytes)} scale={false} />
 								</p>
 							</div>
 							<div>
 								<p class="text-overlay0 text-[9px]">Used</p>
 								<p class="mt-1 text-[14px] font-semibold tabular-nums">
-									{formatBytes(disk.usedBytes)}
+									<MorphText text={formatBytes(disk.usedBytes)} scale={false} />
 									<span class="text-overlay0 ml-1 text-[9px] font-normal">
-										{Math.round(diskPercent)}%
+										<MorphText text={`${Math.round(diskPercent)}%`} />
 									</span>
 								</p>
 							</div>
 							<div>
 								<p class="text-overlay0 text-[9px]">Available</p>
 								<p class="mt-1 text-[14px] font-semibold tabular-nums">
-									{formatBytes(disk.availableBytes)}
+									<MorphText text={formatBytes(disk.availableBytes)} scale={false} />
 								</p>
 							</div>
 						</div>
@@ -491,9 +486,13 @@
 								<Activity class="text-overlay0 size-3.5" aria-hidden="true" />
 								<p class="stat-label">SMART health</p>
 							</div>
-							<span class="inline-flex items-center gap-1.5 text-[9px] font-semibold tracking-[0.06em] uppercase">
+							<span
+								class="inline-flex items-center gap-1.5 text-[9px] font-semibold tracking-[0.06em] uppercase"
+							>
 								<span class={cn('size-1.5 rounded-full', smartState.dotClass)}></span>
-								<span class={smartState.textClass}>{smartState.label}</span>
+								<span class={smartState.textClass}>
+									<MorphText text={smartState.label} scale={false} />
+								</span>
 							</span>
 						</div>
 						<p class="text-overlay0 mt-2 text-[9.5px] leading-4">
@@ -531,12 +530,15 @@
 					<div class="flex items-end justify-between gap-3">
 						<div>
 							<p class="stat-label">Content mix</p>
-							<p class="mt-1 text-[22px] leading-none font-semibold tracking-[-0.04em] tabular-nums">
+							<p
+								class="mt-1 text-[22px] leading-none font-semibold tracking-[-0.04em] tabular-nums"
+							>
 								{formatBytes(kindBytes)}
 							</p>
 						</div>
 						<p class="text-overlay0 text-[9.5px]">
-							{totalUploads} {totalUploads === 1 ? 'upload' : 'uploads'}
+							{totalUploads}
+							{totalUploads === 1 ? 'upload' : 'uploads'}
 						</p>
 					</div>
 
@@ -561,9 +563,11 @@
 								<span class="text-subtext0 min-w-0 flex-1 truncate text-[10px]">
 									{meta.label}
 								</span>
-								<span class="text-overlay0 text-[9px] tabular-nums">{kind.count}</span>
+								<span class="text-overlay0 text-[9px] tabular-nums">
+									<MorphText text={String(kind.count)} />
+								</span>
 								<span class="text-text w-14 text-right text-[9.5px] font-medium tabular-nums">
-									{formatBytes(kind.bytes)}
+									<MorphText text={formatBytes(kind.bytes)} scale={false} />
 								</span>
 							</li>
 						{/each}
@@ -573,7 +577,7 @@
 						<div class="flex items-center justify-between text-[9.5px]">
 							<span class="text-overlay0">Allocated capacity</span>
 							<span class="text-subtext0 tabular-nums">
-								{formatBytes(totalStorage)} / {formatBytes(totalQuota)}
+								<MorphText text={`${formatBytes(totalStorage)} / ${formatBytes(totalQuota)}`} />
 							</span>
 						</div>
 						<div class="bg-surface1/70 mt-2 h-1.5 overflow-hidden rounded-full">
@@ -670,7 +674,7 @@
 									<div class="flex items-center justify-between gap-3">
 										<p class="text-text truncate text-[10.5px] font-medium">{user.username}</p>
 										<p class="text-subtext0 text-[9px] tabular-nums">
-											{formatBytes(user.storageUsedBytes)}
+											<MorphText text={formatBytes(user.storageUsedBytes)} scale={false} />
 											<span class="text-overlay0">of {formatBytes(user.quotaBytes)}</span>
 										</p>
 									</div>

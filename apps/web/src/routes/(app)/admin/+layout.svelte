@@ -17,6 +17,7 @@
 	import { formatBytes, relativeTime } from '@kuva/shared';
 	import type { Snippet } from 'svelte';
 	import { auth } from '$lib/auth.svelte';
+	import MorphText from '$lib/components/MorphText.svelte';
 	import PageHeader from '$lib/components/PageHeader.svelte';
 	import { Button as UiButton } from '$lib/components/ui/button';
 	import { admin } from '$lib/realtime/admin.svelte';
@@ -66,12 +67,12 @@
 				: pathname === '/admin/instance'
 					? 'Instance · Admin'
 					: pathname === '/admin/activity'
-					? 'Activity · Admin'
-					: pathname === '/admin/security'
-						? 'Security · Admin'
-						: pathname === '/admin/system'
-							? 'System · Admin'
-						: 'Admin',
+						? 'Activity · Admin'
+						: pathname === '/admin/security'
+							? 'Security · Admin'
+							: pathname === '/admin/system'
+								? 'System · Admin'
+								: 'Admin',
 	);
 
 	function isActive(href: string): boolean {
@@ -106,8 +107,8 @@
 			</div>
 			<h1 class="text-lg font-semibold">Administrator access required</h1>
 			<p class="text-subtext0 mt-1.5 text-[12px] leading-5">
-				This area is only available to {instance.settings.name} administrators. Ask an admin if
-				you need access.
+				This area is only available to {instance.settings.name} administrators. Ask an admin if you need
+				access.
 			</p>
 			<UiButton variant="secondary" href="/gallery" class="mt-5">Back to gallery</UiButton>
 		</div>
@@ -136,7 +137,7 @@
 					<Icon class="size-3.5" aria-hidden="true" />
 					{section.label}
 					{#if section.count !== null}
-						<span class="segment-count">{section.count}</span>
+						<span class="segment-count"><MorphText text={String(section.count)} /></span>
 					{/if}
 				</a>
 			{/each}
@@ -188,8 +189,8 @@
 						</p>
 						<p class="text-subtext0 mt-1 max-w-2xl text-[10.5px] leading-5">
 							{formatBytes(diskWarning.disk.availableBytes)} free on {diskWarning.disk.path}
-							({Math.round(diskWarning.disk.usedPercent)}% used). This is at or above the
-							configured {diskWarning.threshold}% warning threshold. New uploads may fail.
+							({Math.round(diskWarning.disk.usedPercent)}% used). This is at or above the configured {diskWarning.threshold}%
+							warning threshold. New uploads may fail.
 						</p>
 					</div>
 				</div>

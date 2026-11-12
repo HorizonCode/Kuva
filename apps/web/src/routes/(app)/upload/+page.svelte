@@ -22,6 +22,7 @@
 	} from '@lucide/svelte';
 	import { MAX_DOWNLOAD_LIMIT, formatBytes, relativeTime, type UploadDTO } from '@kuva/shared';
 	import Button from '$lib/components/Button.svelte';
+	import MorphText from '$lib/components/MorphText.svelte';
 	import CodeEditor from '@kuva/code-editor/CodeEditor.svelte';
 	import CodeLanguageSelect from '$lib/components/CodeLanguageSelect.svelte';
 	import ManageShareDialog from '$lib/components/ManageShareDialog.svelte';
@@ -559,7 +560,10 @@
 						Share settings
 					</h2>
 					<Badge variant="secondary">
-						{activeShareCount > 0 ? `${activeShareCount} active` : 'No defaults'}
+						<MorphText
+							text={activeShareCount > 0 ? `${activeShareCount} active` : 'No defaults'}
+							scale={false}
+						/>
 					</Badge>
 				</div>
 				<p class="text-overlay0 mt-1 text-[10px] leading-5">
@@ -610,7 +614,10 @@
 						</div>
 					</div>
 					<Badge variant="secondary">
-						{activeShareCount > 0 ? `${activeShareCount} active` : 'No defaults'}
+						<MorphText
+							text={activeShareCount > 0 ? `${activeShareCount} active` : 'No defaults'}
+							scale={false}
+						/>
 					</Badge>
 				</div>
 

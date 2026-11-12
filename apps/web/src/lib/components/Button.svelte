@@ -54,5 +54,13 @@
 	{#if loading}
 		<Loader2 class="size-4 animate-spin" aria-hidden="true" />
 	{/if}
-	{@render children()}
+	<span class="contents" class:hide-icons={loading}>
+		{@render children()}
+	</span>
 </ShadButton>
+
+<style>
+	.hide-icons :global(svg) {
+		display: none;
+	}
+</style>

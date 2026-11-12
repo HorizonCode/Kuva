@@ -33,6 +33,7 @@
 	import { apiErrorMessage, getApi, getApiBaseUrl } from '$lib/api';
 	import { auth } from '$lib/auth.svelte';
 	import Button from '$lib/components/Button.svelte';
+	import MorphText from '$lib/components/MorphText.svelte';
 	import { Button as UiButton } from '$lib/components/ui/button';
 	import { Checkbox } from '$lib/components/ui/checkbox';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
@@ -499,7 +500,10 @@
 							<span
 								class="border-mauve/20 bg-mauve/8 text-mauve rounded-full border px-2 py-0.5 text-[9px] font-semibold tracking-wide uppercase"
 							>
-								{auth.user?.role === 'admin' ? 'Administrator' : 'Member'}
+								<MorphText
+									text={auth.user?.role === 'admin' ? 'Administrator' : 'Member'}
+									scale={false}
+								/>
 							</span>
 						</div>
 						<p class="text-overlay0 mt-1 text-[11px]">
@@ -518,7 +522,10 @@
 					<div class="mb-4 flex items-center justify-between">
 						<h2 class="text-sm font-semibold">Storage</h2>
 						<span class="text-overlay0 text-[10px]">
-							{gallery.quota ? quotaGb(gallery.quota.quotaBytes) + ' GB plan' : '—'}
+							<MorphText
+								text={gallery.quota ? quotaGb(gallery.quota.quotaBytes) + ' GB plan' : '—'}
+								scale={false}
+							/>
 						</span>
 					</div>
 					<QuotaBar quota={gallery.quota} />
@@ -526,15 +533,17 @@
 						<div class="border-surface1/35 bg-surface0/30 rounded-lg border p-2.5">
 							<p class="text-overlay0 text-[9px] tracking-wide uppercase">Used</p>
 							<p class="mt-1 text-sm font-semibold tabular-nums">
-								{gallery.quota ? formatBytes(gallery.quota.usedBytes) : '—'}
+								<MorphText text={gallery.quota ? formatBytes(gallery.quota.usedBytes) : '—'} />
 							</p>
 						</div>
 						<div class="border-surface1/35 bg-surface0/30 rounded-lg border p-2.5">
 							<p class="text-overlay0 text-[9px] tracking-wide uppercase">Remaining</p>
 							<p class="mt-1 text-sm font-semibold tabular-nums">
-								{gallery.quota
-									? formatBytes(Math.max(0, gallery.quota.quotaBytes - gallery.quota.usedBytes))
-									: '—'}
+								<MorphText
+									text={gallery.quota
+										? formatBytes(Math.max(0, gallery.quota.quotaBytes - gallery.quota.usedBytes))
+										: '—'}
+								/>
 							</p>
 						</div>
 					</div>
@@ -552,7 +561,9 @@
 								<KeyRound class="text-mauve size-3.5" aria-hidden="true" />
 								API keys
 							</span>
-							<span class="text-overlay0 text-[10px]">{activeApiKeys.length} active</span>
+							<span class="text-overlay0 text-[10px]">
+								<MorphText text={`${activeApiKeys.length} active`} scale={false} />
+							</span>
 						</button>
 						<button
 							type="button"
@@ -574,7 +585,9 @@
 								<Monitor class="text-mauve size-3.5" aria-hidden="true" />
 								Sessions
 							</span>
-							<span class="text-overlay0 text-[10px]">{sessions.length} active</span>
+							<span class="text-overlay0 text-[10px]"
+								><MorphText text={`${sessions.length} active`} scale={false} /></span
+							>
 						</button>
 						<button
 							type="button"
@@ -586,7 +599,10 @@
 								Desktop uploaders
 							</span>
 							<span class="text-overlay0 text-[10px]"
-								>{sharexConfig ? 'Generated' : 'Not generated'}</span
+								><MorphText
+									text={sharexConfig ? 'Generated' : 'Not generated'}
+									scale={false}
+								/></span
 							>
 						</button>
 					</div>
@@ -845,7 +861,7 @@
 							<span
 								class="border-surface1/50 bg-surface0/40 text-overlay0 rounded-full border px-2 py-0.5 text-[8.5px] font-semibold tracking-wide uppercase"
 							>
-								{sessions.length} active
+								<MorphText text={`${sessions.length} active`} scale={false} />
 							</span>
 						{/if}
 					</div>

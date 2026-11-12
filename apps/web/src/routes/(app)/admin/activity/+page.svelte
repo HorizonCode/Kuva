@@ -4,6 +4,7 @@
 	import { UPLOAD_KINDS, UPLOAD_SOURCE_LABELS, formatBytes, relativeTime } from '@kuva/shared';
 	import { uploadKindMeta, uploadStatusMeta } from '$lib/admin-meta';
 	import Button from '$lib/components/Button.svelte';
+	import MorphText from '$lib/components/MorphText.svelte';
 	import { Input } from '$lib/components/ui/input';
 	import { admin } from '$lib/realtime/admin.svelte';
 	import { cn } from '$lib/utils';
@@ -62,19 +63,24 @@
 				</button>
 			{/each}
 		</div>
-		<p class="text-overlay0 text-[10px] tabular-nums">					{admin.activityTotal}
-					{currentLabel}
+		<p class="text-overlay0 text-[10px] tabular-nums">
+			{admin.activityTotal}
+			{currentLabel}
 		</p>
 	</div>
 
 	<div class="relative mt-3 max-w-xs">
-		<Search class="text-overlay0 pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2" aria-hidden="true" />
+		<Search
+			class="text-overlay0 pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2"
+			aria-hidden="true"
+		/>
 		<Input
 			class="h-9 pl-9 text-[11px]"
 			placeholder="Search uploads or owners…"
 			aria-label="Search admin activity"
 			bind:value={admin.activitySearch}
-			onkeydown={(event) => event.key === 'Enter' && void admin.setActivitySearch(admin.activitySearch)}
+			onkeydown={(event) =>
+				event.key === 'Enter' && void admin.setActivitySearch(admin.activitySearch)}
 		/>
 	</div>
 
@@ -174,7 +180,7 @@
 								<td class="px-4 py-3">
 									<span class="text-subtext0 inline-flex items-center gap-1 tabular-nums">
 										<Eye class="text-overlay0 size-3" aria-hidden="true" />
-										{upload.views}
+										<MorphText text={String(upload.views)} />
 									</span>
 								</td>
 								<td class="px-4 py-3">
@@ -184,7 +190,7 @@
 											uploadStatusMeta[upload.status].chipClass,
 										)}
 									>
-										{uploadStatusMeta[upload.status].label}
+										<MorphText text={uploadStatusMeta[upload.status].label} scale={false} />
 									</span>
 								</td>
 								<td class="text-subtext0 px-4 py-3">{UPLOAD_SOURCE_LABELS[upload.source]}</td>
@@ -199,7 +205,12 @@
 
 	{#if admin.activityHasMore}
 		<div class="mt-3 flex justify-center">
-			<Button variant="secondary" size="sm" loading={admin.activityLoading} onclick={() => void admin.loadMoreActivity()}>Load more</Button>
+			<Button
+				variant="secondary"
+				size="sm"
+				loading={admin.activityLoading}
+				onclick={() => void admin.loadMoreActivity()}>Load more</Button
+			>
 		</div>
 	{/if}
 

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { QuotaDTO } from '@kuva/shared';
 	import { formatBytes } from '@kuva/shared';
+	import MorphText from '$lib/components/MorphText.svelte';
 	import { Progress } from '$lib/components/ui/progress';
 	import { cn } from '$lib/utils';
 
@@ -36,8 +37,8 @@
 				Storage
 			</span>
 			<span class="text-overlay0 text-[11px] tabular-nums">
-				<span class="text-subtext0">{formatBytes(quota.usedBytes)}</span>
-				of {formatBytes(quota.quotaBytes)}
+				<span class="text-subtext0"><MorphText text={formatBytes(quota.usedBytes)} /></span>
+				of <MorphText text={formatBytes(quota.quotaBytes)} />
 			</span>
 		</div>
 		<Progress

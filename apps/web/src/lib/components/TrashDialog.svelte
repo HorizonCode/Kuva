@@ -13,6 +13,7 @@
 	import CodePreview from '$lib/components/CodePreview.svelte';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import GalleryFilePreview from '$lib/components/GalleryFilePreview.svelte';
+	import MorphText from '$lib/components/MorphText.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Dialog from '$lib/components/ui/dialog';
@@ -165,7 +166,9 @@
 				</span>
 				Trash
 				{#if trashCount > 0}
-					<Badge variant="secondary" class="ml-1 tabular-nums">{trashCount}</Badge>
+					<Badge variant="secondary" class="ml-1 tabular-nums">
+						<MorphText text={String(trashCount)} />
+					</Badge>
 				{/if}
 			</Dialog.Title>
 			<Dialog.Description class="text-muted-foreground max-w-2xl text-[12px] leading-5">

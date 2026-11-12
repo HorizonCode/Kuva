@@ -22,6 +22,7 @@
 	import { UPLOAD_SOURCE_LABELS, formatBytes, relativeTime } from '@kuva/shared';
 	import type { UploadDTO, UploadKind } from '@kuva/shared';
 	import Button from '$lib/components/Button.svelte';
+	import MorphText from '$lib/components/MorphText.svelte';
 	import CodePreview from '$lib/components/CodePreview.svelte';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import EmptyState from '$lib/components/EmptyState.svelte';
@@ -186,7 +187,9 @@
 		{#snippet badge()}
 			{#if anyUploads}
 				<Badge variant="secondary" class="h-6 px-2.5 text-[10px] tabular-nums">
-					{visible.length}{gallery.total > gallery.uploads.length ? ` / ${gallery.total}` : ''}
+					<MorphText
+						text={`${visible.length}${gallery.total > gallery.uploads.length ? ` / ${gallery.total}` : ''}`}
+					/>
 				</Badge>
 			{/if}
 		{/snippet}
@@ -196,7 +199,7 @@
 				Trash
 				{#if gallery.trashCount > 0}
 					<span class="bg-mauve/15 text-mauve rounded-full px-1.5 py-0.5 text-[9px] tabular-nums">
-						{gallery.trashCount}
+						<MorphText text={String(gallery.trashCount)} />
 					</span>
 				{/if}
 			</Button>
@@ -218,7 +221,9 @@
 					onclick={() => void gallery.setKindFilter(filter.id)}
 				>
 					{filter.label}
-					<span class="segment-count">{gallery.kindCounts[filter.id]}</span>
+					<span class="segment-count"
+						><MorphText text={String(gallery.kindCounts[filter.id])} /></span
+					>
 				</button>
 			{/each}
 		</div>
@@ -305,19 +310,44 @@
 					<FileText class="size-3.5" aria-hidden="true" />
 					Markdown
 				</Button>
-				<Button variant="ghost" size="sm" disabled={bulkWorking} onclick={() => void bulkShare({ shareDisabled: true })}>
+				<Button
+					variant="ghost"
+					size="sm"
+					disabled={bulkWorking}
+					onclick={() => void bulkShare({ shareDisabled: true })}
+				>
 					<Link2 class="size-3.5" aria-hidden="true" />
 					Disable links
 				</Button>
-				<Button variant="ghost" size="sm" disabled={bulkWorking} onclick={() => void bulkShare({ shareDisabled: false })}>
+				<Button
+					variant="ghost"
+					size="sm"
+					disabled={bulkWorking}
+					onclick={() => void bulkShare({ shareDisabled: false })}
+				>
 					<ExternalLink class="size-3.5" aria-hidden="true" />
 					Enable links
 				</Button>
-				<Input type="datetime-local" bind:value={bulkExpiry} class="h-8 w-40 text-[10px]" aria-label="Bulk expiry" />
-				<Button variant="ghost" size="sm" disabled={bulkWorking || !bulkExpiry} onclick={() => void bulkShare({ expiresAt: new Date(bulkExpiry).toISOString() })}>
+				<Input
+					type="datetime-local"
+					bind:value={bulkExpiry}
+					class="h-8 w-40 text-[10px]"
+					aria-label="Bulk expiry"
+				/>
+				<Button
+					variant="ghost"
+					size="sm"
+					disabled={bulkWorking || !bulkExpiry}
+					onclick={() => void bulkShare({ expiresAt: new Date(bulkExpiry).toISOString() })}
+				>
 					Apply expiry
 				</Button>
-				<Button variant="ghost" size="sm" disabled={bulkWorking} onclick={() => void bulkShare({ expiresAt: null })}>
+				<Button
+					variant="ghost"
+					size="sm"
+					disabled={bulkWorking}
+					onclick={() => void bulkShare({ expiresAt: null })}
+				>
 					Clear expiry
 				</Button>
 				<Button variant="danger" size="sm" onclick={() => (confirmBulk = true)}>
@@ -483,7 +513,7 @@
 									{#if upload.status === 'processing'}
 										<Loader2 class="size-2.5 animate-spin" aria-hidden="true" />
 									{/if}
-									{upload.status}
+									<MorphText text={upload.status} scale={false} />
 								</Badge>
 							{:else if upload.source === 'sharex' || upload.source === 'xerahs'}
 								<Badge
@@ -647,14 +677,14 @@
 										title={`${upload.downloads} of ${upload.maxDownloads} downloads used`}
 									>
 										<Download class="size-2.5" aria-hidden="true" />
-										{upload.downloads}/{upload.maxDownloads}
+										<MorphText text={`${upload.downloads}/${upload.maxDownloads}`} />
 									</Badge>
 								{/if}
 								<span>{relativeTime(upload.createdAt)}</span>
 								<span class="bg-surface2 size-0.5 rounded-full"></span>
 								<span class="inline-flex items-center gap-0.5 tabular-nums" title="Views">
 									<Eye class="size-2.5" aria-hidden="true" />
-									{upload.views}
+									<MorphText text={String(upload.views)} />
 								</span>
 								{#if upload.kind === 'image' && !upload.passwordProtected && !upload.deleteOnRead && !isExpired(upload)}
 									<button
@@ -673,7 +703,11 @@
 			</div>
 			{#if gallery.hasMore}
 				<div class="mt-5 flex justify-center">
-					<Button variant="secondary" loading={gallery.loadingMore} onclick={() => void gallery.loadMore()}>
+					<Button
+						variant="secondary"
+						loading={gallery.loadingMore}
+						onclick={() => void gallery.loadMore()}
+					>
 						Load more
 					</Button>
 				</div>

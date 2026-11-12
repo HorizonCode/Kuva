@@ -13,8 +13,8 @@
 	import { UPLOAD_SOURCE_LABELS, formatBytes, relativeTime } from '@kuva/shared';
 	import { uploadKindMeta, uploadStatusMeta } from '$lib/admin-meta';
 	import { auth } from '$lib/auth.svelte';
-	import AnimatedNumber from '$lib/components/AnimatedNumber.svelte';
 	import Button from '$lib/components/Button.svelte';
+	import MorphText from '$lib/components/MorphText.svelte';
 	import { admin } from '$lib/realtime/admin.svelte';
 	import { cn } from '$lib/utils';
 
@@ -23,6 +23,7 @@
 	const recentUploads = $derived(admin.activity.slice(0, 6));
 	const kinds = $derived(admin.system?.uploadsByKind ?? []);
 	const kindBytes = $derived(kinds.reduce((sum, kind) => sum + kind.bytes, 0));
+	const kindCount = $derived(kinds.reduce((sum, kind) => sum + kind.count, 0));
 	const totalQuota = $derived(admin.users.reduce((sum, user) => sum + user.quotaBytes, 0));
 	const totalStorage = $derived(stats?.totalStorageBytes ?? 0);
 	const capacityPercent = $derived(
@@ -125,13 +126,14 @@
 	<div class="stagger-grid grid grid-cols-2 gap-3 lg:grid-cols-4">
 		{#each [{ label: 'Users', value: stats?.totalUsers ?? admin.users.length, icon: Users, format: undefined }, { label: 'Uploads', value: stats?.totalUploads ?? 0, icon: Upload, format: undefined }, { label: 'Storage', value: stats?.totalStorageBytes ?? 0, icon: HardDrive, format: storageFormatter }, { label: 'Live connections', value: stats?.activeConnections ?? 0, icon: Eye, format: undefined }] as card (card.label)}
 			{@const Icon = card.icon}
+			{@const displayValue = card.format ? card.format(card.value) : card.value.toLocaleString()}
 			<div class="kpi-card">
 				<div class="flex items-start justify-between gap-3">
 					<p class="stat-label">{card.label}</p>
 					<span class="stat-icon"><Icon class="size-3.5" aria-hidden="true" /></span>
 				</div>
 				<p class="mt-4 text-[27px] leading-none font-semibold tracking-[-0.045em] tabular-nums">
-					<AnimatedNumber value={card.value} format={card.format} />
+					<MorphText text={displayValue} />
 				</p>
 			</div>
 		{/each}
@@ -216,7 +218,7 @@
 												uploadStatusMeta[upload.status].chipClass,
 											)}
 										>
-											{uploadStatusMeta[upload.status].label}
+											<MorphText text={uploadStatusMeta[upload.status].label} scale={false} />
 										</span>
 									{/if}
 								</div>
@@ -232,7 +234,7 @@
 								</p>
 								<p class="text-overlay0 mt-0.5 flex items-center justify-end gap-1 text-[9px]">
 									<Eye class="size-2.5" aria-hidden="true" />
-									{upload.views}
+									<MorphText text={String(upload.views)} />
 								</p>
 							</div>
 						</li>
@@ -274,7 +276,7 @@
 							{formatBytes(kindBytes)}
 						</p>
 						<p class="text-overlay0 text-[9.5px]">
-							{admin.system.uploadsByKind.reduce((sum, kind) => sum + kind.count, 0)} uploads
+							<MorphText text={`${kindCount} uploads`} scale={false} />
 						</p>
 					</div>
 
@@ -302,9 +304,11 @@
 									<Icon class="size-3" aria-hidden="true" />
 								</span>
 								<span class="text-subtext0 flex-1 text-[10.5px]">{meta.label}</span>
-								<span class="text-overlay0 text-[9.5px] tabular-nums">{kind.count}</span>
+								<span class="text-overlay0 text-[9.5px] tabular-nums">
+									<MorphText text={String(kind.count)} />
+								</span>
 								<span class="text-text w-16 text-right text-[10px] font-medium tabular-nums">
-									{formatBytes(kind.bytes)}
+									<MorphText text={formatBytes(kind.bytes)} />
 								</span>
 							</li>
 						{/each}
@@ -314,7 +318,7 @@
 						<div class="flex items-center justify-between text-[9.5px]">
 							<span class="text-overlay0">Allocated capacity</span>
 							<span class="text-subtext0 tabular-nums">
-								{formatBytes(totalStorage)} / {formatBytes(totalQuota)}
+								<MorphText text={`${formatBytes(totalStorage)} / ${formatBytes(totalQuota)}`} />
 							</span>
 						</div>
 						<div class="bg-surface1/70 mt-2 h-1.5 overflow-hidden rounded-full">
@@ -408,11 +412,14 @@
 			>
 				<span class="flex items-center gap-1.5">
 					<Clock class="size-2.5" aria-hidden="true" />
-					{activeInvites} active {activeInvites === 1 ? 'invite' : 'invites'}
+					<MorphText
+						text={`${activeInvites} active ${activeInvites === 1 ? 'invite' : 'invites'}`}
+						scale={false}
+					/>
 				</span>
 				<span class="flex items-center gap-1.5">
 					<Database class="size-2.5" aria-hidden="true" />
-					{admin.system?.databaseLatencyMs ?? '—'} ms DB
+					<MorphText text={`${admin.system?.databaseLatencyMs ?? '—'} ms DB`} scale={false} />
 				</span>
 			</div>
 		</section>
@@ -480,7 +487,7 @@
 									{/if}
 								</p>
 								<p class="text-overlay0 mt-0.5 text-[9.5px]">
-									{user.uploadCount}
+									<MorphText text={String(user.uploadCount)} />
 									{user.uploadCount === 1 ? 'upload' : 'uploads'} · joined {relativeTime(
 										user.createdAt,
 									)}

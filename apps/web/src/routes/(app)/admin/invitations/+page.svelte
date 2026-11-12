@@ -4,6 +4,7 @@
 	import { formatDate, relativeTime } from '@kuva/shared';
 	import { apiErrorMessage, getApi } from '$lib/api';
 	import Button from '$lib/components/Button.svelte';
+	import MorphText from '$lib/components/MorphText.svelte';
 	import Sheet from '$lib/components/Sheet.svelte';
 	import { Button as UiButton } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -125,7 +126,7 @@
 						card.tone,
 					)}
 				>
-					{admin.invitationsLoaded ? card.value : '—'}
+					<MorphText text={admin.invitationsLoaded ? String(card.value) : '—'} />
 				</p>
 			</div>
 		{/each}
@@ -151,7 +152,10 @@
 				</div>
 			</div>
 			<span class="text-overlay0 text-[10px] tabular-nums">
-				{admin.invitationsLoaded ? `${admin.invitations.length} total` : 'Loading…'}
+				<MorphText
+					text={admin.invitationsLoaded ? `${admin.invitations.length} total` : 'Loading…'}
+					scale={false}
+				/>
 			</span>
 		</div>
 
@@ -206,7 +210,7 @@
 										: 'border-surface1/50 bg-surface0/40 text-overlay0',
 							)}
 						>
-							{invitation.status}
+							<MorphText text={invitation.status} scale={false} />
 						</span>
 						<div class="min-w-0 flex-1">
 							<p class="text-text font-mono text-[11px]">{invitation.codeHint}</p>

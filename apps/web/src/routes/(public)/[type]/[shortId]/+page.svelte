@@ -46,6 +46,7 @@
 		X,
 	} from '@lucide/svelte';
 	import CodeLanguageSelect from '$lib/components/CodeLanguageSelect.svelte';
+	import MorphText from '$lib/components/MorphText.svelte';
 	import ShareCodeDialog from '$lib/components/ShareCodeDialog.svelte';
 	import { Button as UiButton, buttonVariants } from '$lib/components/ui/button';
 	import { Card } from '$lib/components/ui/card';
@@ -179,10 +180,7 @@
 			isDocumentViewable(share.extension || share.originalName, share.mimeType),
 	);
 	const mediaKind = $derived(
-		share.kind === 'file' &&
-			share.status === 'ready' &&
-			!share.locked &&
-			!share.oneTimePreview
+		share.kind === 'file' && share.status === 'ready' && !share.locked && !share.oneTimePreview
 			? fileMediaKind(share)
 			: null,
 	);
@@ -885,7 +883,10 @@
 					<span>{formatBytes(share.sizeBytes)}</span>
 					<span>{share.mimeType}</span>
 					<span>{formatDate(share.createdAt)}</span>
-					<span>{share.views} {share.views === 1 ? 'view' : 'views'}</span>
+					<MorphText
+						text={`${share.views} ${share.views === 1 ? 'view' : 'views'}`}
+						scale={false}
+					/>
 				</div>
 			</div>
 			<div class="flex flex-wrap gap-2">
@@ -918,7 +919,7 @@
 					<div class="glass pointer-events-auto flex items-center gap-1 rounded-2xl p-1.5">
 						<span class="text-overlay0 flex items-center gap-1 px-1.5 text-[10px]" title="Views">
 							<Eye class="size-3.5" aria-hidden="true" />
-							<span class="tabular-nums">{share.views}</span>
+							<span class="tabular-nums"><MorphText text={String(share.views)} /></span>
 						</span>
 						<a
 							class={buttonVariants({ variant: 'ghost', size: 'icon-sm' })}
@@ -961,7 +962,7 @@
 					<div class="glass pointer-events-auto flex items-center gap-1 rounded-2xl p-1.5">
 						<span class="text-overlay0 flex items-center gap-1 px-1.5 text-[10px]" title="Views">
 							<Eye class="size-3.5" aria-hidden="true" />
-							<span class="tabular-nums">{share.views}</span>
+							<span class="tabular-nums"><MorphText text={String(share.views)} /></span>
 						</span>
 						<a
 							class={buttonVariants({ variant: 'ghost', size: 'icon-sm' })}
@@ -986,7 +987,9 @@
 				</div>
 			</div>
 		{:else if mediaKind === 'audio'}
-			<div class="bg-page flex h-full w-full items-center justify-center overflow-hidden p-4 sm:p-8">
+			<div
+				class="bg-page flex h-full w-full items-center justify-center overflow-hidden p-4 sm:p-8"
+			>
 				<div
 					class="bg-mantle/85 w-full max-w-xl rounded-[var(--radius-3xl)] border border-white/[0.08] p-6 text-center shadow-[0_24px_80px_rgba(0,0,0,0.28)] sm:p-9"
 				>
@@ -1054,7 +1057,7 @@
 						title="Views"
 					>
 						<Eye class="size-3.5" aria-hidden="true" />
-						<span class="tabular-nums">{share.views}</span>
+						<span class="tabular-nums"><MorphText text={String(share.views)} /></span>
 					</div>
 					<div class="glass pointer-events-auto flex items-center gap-1 rounded-2xl p-1.5">
 						<a
@@ -1695,7 +1698,7 @@
 						title="Views"
 					>
 						<Eye class="size-3.5" aria-hidden="true" />
-						<span class="tabular-nums">{share.views}</span>
+						<span class="tabular-nums"><MorphText text={String(share.views)} /></span>
 					</div>
 				</div>
 				<div class="glass pointer-events-auto flex items-center gap-1 rounded-2xl p-1.5">

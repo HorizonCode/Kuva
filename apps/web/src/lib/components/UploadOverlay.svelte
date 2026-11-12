@@ -2,6 +2,7 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { CloudUpload, FileImage, X } from '@lucide/svelte';
 	import { fade } from 'svelte/transition';
+	import MorphText from '$lib/components/MorphText.svelte';
 	import { gallery } from '$lib/realtime/gallery.svelte';
 	import { toasts } from '$lib/toasts.svelte';
 	import { cn } from '$lib/utils';
@@ -137,10 +138,12 @@
 			<div class="flex items-center gap-2">
 				<ProgressRing progress={gallery.uploadProgress} size={26} stroke={2.5} />
 				<p class="text-text text-xs font-semibold">
-					{gallery.isUploading ? 'Uploading' : 'Uploads finished'}
+					<MorphText text={gallery.isUploading ? 'Uploading' : 'Uploads finished'} scale={false} />
 				</p>
 			</div>
-			<span class="text-overlay0 text-[10px]">{gallery.tasks.length} files</span>
+			<span class="text-overlay0 text-[10px]">
+				<MorphText text={`${gallery.tasks.length} files`} scale={false} />
+			</span>
 		</div>
 		<ul class="max-h-36 space-y-1.5 overflow-y-auto">
 			{#each gallery.tasks as task (task.id)}
@@ -153,13 +156,15 @@
 							task.status === 'error' ? 'text-red' : 'text-overlay0',
 						)}
 					>
-						{task.status === 'error'
-							? 'Failed'
-							: task.status === 'done'
-								? 'Done'
-								: task.status === 'queued'
-									? 'Queued'
-									: `${task.progress}%`}
+						{#if task.status === 'error'}
+							<MorphText text="Failed" scale={false} />
+						{:else if task.status === 'done'}
+							<MorphText text="Done" scale={false} />
+						{:else if task.status === 'queued'}
+							<MorphText text="Queued" scale={false} />
+						{:else}
+							{task.progress}%
+						{/if}
 					</span>
 					<button
 						type="button"
