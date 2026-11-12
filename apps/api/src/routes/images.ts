@@ -564,8 +564,17 @@ function parseSocialCardKind(value: string | null): SocialCardKind {
 	return 'all';
 }
 
-function socialCardUrl(kind?: TailoredSocialCardKind): string {
-	return `${config.baseUrl}${SOCIAL_CARD_PATH}${kind ? `?kind=${kind}` : ''}`;
+function socialCardFontVersion(settings: InstanceSettingsDTO): string {
+	return settings.font === 'custom'
+		? `custom-${settings.customFont?.version ?? 'none'}`
+		: settings.font;
+}
+
+function socialCardUrl(kind: TailoredSocialCardKind | undefined, fontVersion: string): string {
+	const params = new URLSearchParams();
+	if (kind) params.set('kind', kind);
+	params.set('v', fontVersion);
+	return `${config.baseUrl}${SOCIAL_CARD_PATH}?${params.toString()}`;
 }
 
 interface SocialHeadOptions {
@@ -980,7 +989,11 @@ function isRestricted(upload: UploadRow): boolean {
 	return isProtected(upload) || upload.deleteOnRead;
 }
 
-function restrictedPreview(upload: UploadRow, pageUrl: string): PagePreview {
+function restrictedPreview(
+	upload: UploadRow,
+	pageUrl: string,
+	fontVersion: string,
+): PagePreview {
 	const label = shareLabel(upload.kind);
 	const title = `${isProtected(upload) ? 'Protected' : 'One-time'} ${label}`;
 	const description = isProtected(upload)
@@ -993,7 +1006,7 @@ function restrictedPreview(upload: UploadRow, pageUrl: string): PagePreview {
 			title,
 			description,
 			pageUrl,
-			imageUrl: socialCardUrl(upload.kind),
+			imageUrl: socialCardUrl(upload.kind, fontVersion),
 			imageType: 'image/png',
 			imageWidth: SOCIAL_CARD_WIDTH,
 			imageHeight: SOCIAL_CARD_HEIGHT,
@@ -1002,8 +1015,13 @@ function restrictedPreview(upload: UploadRow, pageUrl: string): PagePreview {
 	};
 }
 
-function pagePreview(upload: UploadRow, pageUrl: string, options: PagePreviewOptions): PagePreview {
-	if (isRestricted(upload)) return restrictedPreview(upload, pageUrl);
+function pagePreview(
+	upload: UploadRow,
+	pageUrl: string,
+	options: PagePreviewOptions,
+	fontVersion: string,
+): PagePreview {
+	if (isRestricted(upload)) return restrictedPreview(upload, pageUrl, fontVersion);
 	return {
 		title: options.title,
 		description: options.description,
@@ -1018,22 +1036,27 @@ function pagePath(upload: UploadRow): string {
 	return `/l/${upload.shortId}`;
 }
 
-function imagePage(upload: UploadRow, views: number): string {
+function imagePage(upload: UploadRow, views: number, fontVersion: string): string {
 	const rawUrl = `${config.baseUrl}/i/${upload.shortId}/raw`;
 	const pageUrl = `${config.baseUrl}/i/${upload.shortId}`;
 	const name = escapeHtml(upload.name);
 	const description = `${upload.width ?? '?'} × ${upload.height ?? '?'} · ${formatBytes(upload.sizeBytes)} on Kuva`;
 	const dimensions =
 		upload.width && upload.height ? `${upload.width} × ${upload.height}` : 'Processing';
-	const preview = pagePreview(upload, pageUrl, {
-		title: upload.name,
-		description,
-		imageUrl: rawUrl,
-		imageType: upload.mimeType,
-		imageWidth: upload.width,
-		imageHeight: upload.height,
-		imageAlt: upload.name,
-	});
+	const preview = pagePreview(
+		upload,
+		pageUrl,
+		{
+			title: upload.name,
+			description,
+			imageUrl: rawUrl,
+			imageType: upload.mimeType,
+			imageWidth: upload.width,
+			imageHeight: upload.height,
+			imageAlt: upload.name,
+		},
+		fontVersion,
+	);
 
 	const content = `
 		<div class="stage">
@@ -1061,21 +1084,26 @@ function imagePage(upload: UploadRow, views: number): string {
 	return shell(preview.title, preview.description, content, preview.head, pageUrl);
 }
 
-function filePage(upload: UploadRow): string {
+function filePage(upload: UploadRow, fontVersion: string): string {
 	const rawUrl = `${config.baseUrl}/f/${upload.shortId}/raw`;
 	const pageUrl = `${config.baseUrl}/f/${upload.shortId}`;
 	const extension = escapeHtml(upload.extension.toUpperCase());
 	const filename = escapeHtml(upload.originalName);
 	const description = `${formatBytes(upload.sizeBytes)} ${upload.mimeType} file shared on Kuva`;
-	const preview = pagePreview(upload, pageUrl, {
-		title: upload.name,
-		description,
-		imageUrl: socialCardUrl('file'),
-		imageType: 'image/png',
-		imageWidth: SOCIAL_CARD_WIDTH,
-		imageHeight: SOCIAL_CARD_HEIGHT,
-		imageAlt: `${upload.name} — file preview on Kuva`,
-	});
+	const preview = pagePreview(
+		upload,
+		pageUrl,
+		{
+			title: upload.name,
+			description,
+			imageUrl: socialCardUrl('file', fontVersion),
+			imageType: 'image/png',
+			imageWidth: SOCIAL_CARD_WIDTH,
+			imageHeight: SOCIAL_CARD_HEIGHT,
+			imageAlt: `${upload.name} — file preview on Kuva`,
+		},
+		fontVersion,
+	);
 	const meta = `
 		<div class="meta">
 			<div>
@@ -1139,19 +1167,24 @@ function filePage(upload: UploadRow): string {
 	return shell(preview.title, preview.description, content, preview.head, pageUrl);
 }
 
-function textPage(upload: UploadRow, text: string): string {
+function textPage(upload: UploadRow, text: string, fontVersion: string): string {
 	const rawUrl = `${config.baseUrl}/p/${upload.shortId}/raw`;
 	const pageUrl = `${config.baseUrl}/p/${upload.shortId}`;
 	const description = `Text paste · ${formatBytes(upload.sizeBytes)} on Kuva`;
-	const preview = pagePreview(upload, pageUrl, {
-		title: upload.name,
-		description,
-		imageUrl: socialCardUrl('text'),
-		imageType: 'image/png',
-		imageWidth: SOCIAL_CARD_WIDTH,
-		imageHeight: SOCIAL_CARD_HEIGHT,
-		imageAlt: `${upload.name} — text paste preview on Kuva`,
-	});
+	const preview = pagePreview(
+		upload,
+		pageUrl,
+		{
+			title: upload.name,
+			description,
+			imageUrl: socialCardUrl('text', fontVersion),
+			imageType: 'image/png',
+			imageWidth: SOCIAL_CARD_WIDTH,
+			imageHeight: SOCIAL_CARD_HEIGHT,
+			imageAlt: `${upload.name} — text paste preview on Kuva`,
+		},
+		fontVersion,
+	);
 	const content = `
 		<div class="stage paste-stage" data-paste-viewer>
 			<div class="paste-toolbar">
@@ -1193,7 +1226,7 @@ function textPage(upload: UploadRow, text: string): string {
 	);
 }
 
-function linkPage(upload: UploadRow, target: string): string {
+function linkPage(upload: UploadRow, target: string, fontVersion: string): string {
 	const host = (() => {
 		try {
 			return new URL(target).hostname;
@@ -1203,15 +1236,20 @@ function linkPage(upload: UploadRow, target: string): string {
 	})();
 	const pageUrl = `${config.baseUrl}/l/${upload.shortId}`;
 	const title = `Shared link to ${host}`;
-	const preview = pagePreview(upload, pageUrl, {
-		title,
-		description: target,
-		imageUrl: socialCardUrl('link'),
-		imageType: 'image/png',
-		imageWidth: SOCIAL_CARD_WIDTH,
-		imageHeight: SOCIAL_CARD_HEIGHT,
-		imageAlt: `Shared link to ${host} — preview on Kuva`,
-	});
+	const preview = pagePreview(
+		upload,
+		pageUrl,
+		{
+			title,
+			description: target,
+			imageUrl: socialCardUrl('link', fontVersion),
+			imageType: 'image/png',
+			imageWidth: SOCIAL_CARD_WIDTH,
+			imageHeight: SOCIAL_CARD_HEIGHT,
+			imageAlt: `Shared link to ${host} — preview on Kuva`,
+		},
+		fontVersion,
+	);
 	const content = `
 		<div class="stage">
 			<div class="link-card">
@@ -1247,10 +1285,10 @@ function notFoundPage(label = 'Upload'): string {
 	<main><h1>${escapeHtml(label)} not found</h1><p class="details">This link may have been deleted or never existed.</p></main></body></html>`;
 }
 
-function unlockPage(upload: UploadRow, error = ''): string {
+function unlockPage(upload: UploadRow, fontVersion: string, error = ''): string {
 	const next = pagePath(upload);
 	const pageUrl = `${config.baseUrl}${next}`;
-	const preview = restrictedPreview(upload, pageUrl);
+	const preview = restrictedPreview(upload, pageUrl, fontVersion);
 	const label = shareLabel(upload.kind);
 	const content = `
 		<div class="unlock-card">
@@ -1268,9 +1306,9 @@ function unlockPage(upload: UploadRow, error = ''): string {
 	return shell(preview.title, preview.description, content, preview.head, pageUrl);
 }
 
-function oneTimePreviewPage(upload: UploadRow): string {
+function oneTimePreviewPage(upload: UploadRow, fontVersion: string): string {
 	const pageUrl = `${config.baseUrl}${pagePath(upload)}`;
-	const preview = restrictedPreview(upload, pageUrl);
+	const preview = restrictedPreview(upload, pageUrl, fontVersion);
 	const label = shareLabel(upload.kind);
 	const content = `
 		<div class="unlock-card">
@@ -1808,11 +1846,12 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 					return new Response(null, { status: 303, headers: { location: pagePath(upload) } });
 				}
 
+				const fontVersion = socialCardFontVersion(await getInstanceSettings());
 				const form = await request.formData().catch(() => null);
 				const next = safeNextPath(form?.get('next'), upload);
 				const password = form?.get('password');
 				if (typeof password !== 'string' || password.length === 0) {
-					return htmlResponse(unlockPage(upload, 'Enter the share password.'), 422);
+					return htmlResponse(unlockPage(upload, fontVersion, 'Enter the share password.'), 422);
 				}
 
 				const rate = deps.limiter.check(
@@ -1822,11 +1861,16 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				);
 				if (!rate.allowed) {
 					set.headers['retry-after'] = String(rate.retryAfterSeconds);
-					return htmlResponse(unlockPage(upload, 'Too many attempts. Try again in a minute.'), 429);
+					return htmlResponse(
+						unlockPage(upload, fontVersion, 'Too many attempts. Try again in a minute.'),
+						429,
+					);
 				}
 
 				const valid = await verifyPassword(password, upload.passwordHash);
-				if (!valid) return htmlResponse(unlockPage(upload, 'That password was incorrect.'), 401);
+				if (!valid) {
+					return htmlResponse(unlockPage(upload, fontVersion, 'That password was incorrect.'), 401);
+				}
 
 				const key = deriveShareKey(password, upload.passwordSalt);
 				const token = createUnlockToken(upload.shortId, key, upload.passwordSalt);
@@ -1912,20 +1956,21 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				if (!upload || upload.kind !== 'image') return htmlResponse(notFoundPage('Image'), 404);
 				const html = wantsHtml(request, true);
 				const key = readUnlockKey(request, upload.shortId, upload.passwordSalt);
+				const fontVersion = html ? socialCardFontVersion(await getInstanceSettings()) : '';
 				if (isProtected(upload) && !key) {
 					return html
-						? htmlResponse(unlockPage(upload))
+						? htmlResponse(unlockPage(upload, fontVersion))
 						: new Response('Password required', { status: 401 });
 				}
 				if (!html) return imageResponse(upload, key, deps);
 				if (upload.status === 'processing') return htmlResponse(processingPage(upload), 202);
 				if (upload.status === 'failed') return htmlResponse(notFoundPage('Image'), 404);
 				if (upload.deleteOnRead && isSocialCrawler(request)) {
-					return htmlResponse(oneTimePreviewPage(upload));
+					return htmlResponse(oneTimePreviewPage(upload, fontVersion));
 				}
 				if (upload.previewDisabled) return shareRedirect(`${pagePath(upload)}/raw?download=1`);
 				deps.views.record(upload.id, upload.userId, Number(upload.views));
-				return htmlResponse(imagePage(upload, Number(upload.views) + 1));
+				return htmlResponse(imagePage(upload, Number(upload.views) + 1, fontVersion));
 			},
 			{
 				params: t.Object({ shortId: t.String() }),
@@ -1955,18 +2000,19 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				if (!upload || upload.kind !== 'file') return htmlResponse(notFoundPage('File'), 404);
 				const html = wantsHtml(request, true);
 				const key = readUnlockKey(request, upload.shortId, upload.passwordSalt);
+				const fontVersion = html ? socialCardFontVersion(await getInstanceSettings()) : '';
 				if (isProtected(upload) && !key) {
 					return html
-						? htmlResponse(unlockPage(upload))
+						? htmlResponse(unlockPage(upload, fontVersion))
 						: new Response('Password required', { status: 401 });
 				}
 				if (!html) return fileResponse(upload, key, deps, request);
 				if (upload.status === 'processing') return htmlResponse(processingPage(upload), 202);
 				if (upload.deleteOnRead && isSocialCrawler(request)) {
-					return htmlResponse(oneTimePreviewPage(upload));
+					return htmlResponse(oneTimePreviewPage(upload, fontVersion));
 				}
 				if (upload.previewDisabled) return shareRedirect(`${pagePath(upload)}/raw`);
-				return htmlResponse(filePage(upload));
+				return htmlResponse(filePage(upload, fontVersion));
 			},
 			{
 				params: t.Object({ shortId: t.String() }),
@@ -2009,26 +2055,30 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				if (!upload || upload.kind !== 'text') return htmlResponse(notFoundPage('Paste'), 404);
 				const html = wantsHtml(request, true);
 				const key = readUnlockKey(request, upload.shortId, upload.passwordSalt);
+				const fontVersion = html ? socialCardFontVersion(await getInstanceSettings()) : '';
 				if (isProtected(upload) && !key) {
 					return html
-						? htmlResponse(unlockPage(upload))
+						? htmlResponse(unlockPage(upload, fontVersion))
 						: new Response('Password required', { status: 401 });
 				}
 				if (html && upload.deleteOnRead && isSocialCrawler(request)) {
-					return htmlResponse(oneTimePreviewPage(upload));
+					return htmlResponse(oneTimePreviewPage(upload, fontVersion));
 				}
 				if (html && upload.previewDisabled)
 					return shareRedirect(`${pagePath(upload)}/raw?download=1`);
 				const text = safeText(upload, key);
 				if (text === null)
 					return html
-						? htmlResponse(unlockPage(upload, 'Unlock expired. Enter the password again.'), 401)
+						? htmlResponse(
+								unlockPage(upload, fontVersion, 'Unlock expired. Enter the password again.'),
+								401,
+							)
 						: new Response('Password required', { status: 401 });
 				if (html) {
 					if (upload.deleteOnRead && !(await consumeUploadOnce(upload, deps))) {
 						return new Response('Not found', { status: 404 });
 					}
-					return htmlResponse(textPage(upload, text));
+					return htmlResponse(textPage(upload, text, fontVersion));
 				}
 				if (upload.deleteOnRead) {
 					if (!(await consumeUploadOnce(upload, deps))) {
@@ -2050,22 +2100,26 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				if (!validShortId(params.shortId)) return htmlResponse(notFoundPage('Link'), 404);
 				const upload = await findPublicUploadByShortId(params.shortId);
 				if (!upload || upload.kind !== 'link') return htmlResponse(notFoundPage('Link'), 404);
+				const fontVersion = socialCardFontVersion(await getInstanceSettings());
 				const key = readUnlockKey(request, upload.shortId, upload.passwordSalt);
-				if (isProtected(upload) && !key) return htmlResponse(unlockPage(upload));
+				if (isProtected(upload) && !key) return htmlResponse(unlockPage(upload, fontVersion));
 				if (upload.deleteOnRead && isSocialCrawler(request)) {
-					return htmlResponse(oneTimePreviewPage(upload));
+					return htmlResponse(oneTimePreviewPage(upload, fontVersion));
 				}
 				const target = safeTarget(upload, key);
 				if (!target) {
 					return isProtected(upload)
-						? htmlResponse(unlockPage(upload, 'Unlock expired. Enter the password again.'), 401)
+						? htmlResponse(
+								unlockPage(upload, fontVersion, 'Unlock expired. Enter the password again.'),
+								401,
+							)
 						: htmlResponse(notFoundPage('Link'), 404);
 				}
 				if (upload.deleteOnRead && !(await consumeUploadOnce(upload, deps))) {
 					return htmlResponse(notFoundPage('Link'), 404);
 				}
 				if (upload.previewDisabled) return shareRedirect(target);
-				return htmlResponse(linkPage(upload, target));
+				return htmlResponse(linkPage(upload, target, fontVersion));
 			},
 			{
 				params: t.Object({ shortId: t.String() }),
