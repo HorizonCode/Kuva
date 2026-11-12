@@ -100,7 +100,7 @@
 	const allVisibleSelected = $derived(
 		visible.length > 0 && visible.every((upload) => gallery.selectedIds.includes(upload.id)),
 	);
-	const anyUploads = $derived(gallery.total > 0);
+	const anyUploads = $derived(gallery.total > 0 || gallery.uploads.length > 0);
 
 	async function confirmBulkDelete(): Promise<void> {
 		deleting = true;
@@ -287,86 +287,98 @@
 
 	{#if selectedCount > 0}
 		<div
-			class="selection-bar glass flex flex-wrap items-center gap-2 rounded-[var(--radius-xl)] border border-white/[0.09] p-2"
+			class="selection-bar glass flex flex-col gap-2 rounded-[var(--radius-xl)] border border-white/[0.09] p-2.5 shadow-[0_24px_70px_-28px_rgba(0,0,0,0.9)]"
 			role="region"
 			aria-label="Bulk actions"
 		>
-			<span class="bg-mauve/15 text-mauve grid size-7 place-items-center rounded-lg">
-				<Check class="size-3.5" aria-hidden="true" />
-			</span>
-			<span class="text-text text-[12px] font-medium">{selectedCount} selected</span>
-			<span class="text-overlay0 text-[10px]">{formatBytes(gallery.selectedBytes)}</span>
-			<div class="ml-auto flex items-center gap-1.5">
-				<Button variant="ghost" size="sm" onclick={copySelected}>
-					<Copy class="size-3.5" aria-hidden="true" />
-					Copy links
-				</Button>
-				<Button
-					variant="ghost"
-					size="sm"
-					disabled={selectedImages.length === 0}
-					onclick={() => void copySelectedMarkdown()}
-				>
-					<FileText class="size-3.5" aria-hidden="true" />
-					Markdown
-				</Button>
-				<Button
-					variant="ghost"
-					size="sm"
-					disabled={bulkWorking}
-					onclick={() => void bulkShare({ shareDisabled: true })}
-				>
-					<Link2 class="size-3.5" aria-hidden="true" />
-					Disable links
-				</Button>
-				<Button
-					variant="ghost"
-					size="sm"
-					disabled={bulkWorking}
-					onclick={() => void bulkShare({ shareDisabled: false })}
-				>
-					<ExternalLink class="size-3.5" aria-hidden="true" />
-					Enable links
-				</Button>
-				<Input
-					type="datetime-local"
-					bind:value={bulkExpiry}
-					class="h-8 w-40 text-[10px]"
-					aria-label="Bulk expiry"
-				/>
-				<Button
-					variant="ghost"
-					size="sm"
-					disabled={bulkWorking || !bulkExpiry}
-					onclick={() => void bulkShare({ expiresAt: new Date(bulkExpiry).toISOString() })}
-				>
-					Apply expiry
-				</Button>
-				<Button
-					variant="ghost"
-					size="sm"
-					disabled={bulkWorking}
-					onclick={() => void bulkShare({ expiresAt: null })}
-				>
-					Clear expiry
-				</Button>
-				<Button variant="danger" size="sm" onclick={() => (confirmBulk = true)}>
-					<Trash2 class="size-3.5" aria-hidden="true" />
-					Move to trash
-				</Button>
+			<div class="flex min-h-7 items-center gap-2">
+				<span class="bg-mauve/15 text-mauve grid size-7 place-items-center rounded-lg">
+					<Check class="size-3.5" aria-hidden="true" />
+				</span>
+				<span class="text-text text-[12px] font-medium">{selectedCount} selected</span>
+				<span class="text-overlay0 text-[10px]">{formatBytes(gallery.selectedBytes)}</span>
 				<UiButton
 					variant="ghost"
 					size="icon-sm"
+					class="text-overlay0 hover:text-text ml-auto"
+					title="Clear selection"
 					aria-label="Clear selection"
 					onclick={() => gallery.clearSelection()}
 				>
 					<X class="size-3.5" />
 				</UiButton>
 			</div>
+
+			<div class="flex flex-wrap items-center gap-x-2 gap-y-2 border-t border-white/[0.07] pt-2">
+				<div class="flex flex-wrap items-center gap-1.5">
+					<Button variant="ghost" size="sm" onclick={copySelected}>
+						<Copy class="size-3.5" aria-hidden="true" />
+						Copy links
+					</Button>
+					<Button
+						variant="ghost"
+						size="sm"
+						disabled={selectedImages.length === 0}
+						onclick={() => void copySelectedMarkdown()}
+					>
+						<FileText class="size-3.5" aria-hidden="true" />
+						Markdown
+					</Button>
+					<Button
+						variant="ghost"
+						size="sm"
+						disabled={bulkWorking}
+						onclick={() => void bulkShare({ shareDisabled: true })}
+					>
+						<Link2 class="size-3.5" aria-hidden="true" />
+						Disable links
+					</Button>
+					<Button
+						variant="ghost"
+						size="sm"
+						disabled={bulkWorking}
+						onclick={() => void bulkShare({ shareDisabled: false })}
+					>
+						<ExternalLink class="size-3.5" aria-hidden="true" />
+						Enable links
+					</Button>
+				</div>
+
+				<div class="flex w-full flex-wrap items-center gap-1.5">
+					<Input
+						type="datetime-local"
+						bind:value={bulkExpiry}
+						class="h-8 w-40 text-[10px]"
+						aria-label="Bulk expiry"
+					/>
+					<Button
+						variant="ghost"
+						size="sm"
+						disabled={bulkWorking || !bulkExpiry}
+						onclick={() => void bulkShare({ expiresAt: new Date(bulkExpiry).toISOString() })}
+					>
+						Apply expiry
+					</Button>
+					<Button
+						variant="ghost"
+						size="sm"
+						disabled={bulkWorking}
+						onclick={() => void bulkShare({ expiresAt: null })}
+					>
+						Clear expiry
+					</Button>
+					<Button variant="danger" size="sm" class="ml-auto" onclick={() => (confirmBulk = true)}>
+						<Trash2 class="size-3.5" aria-hidden="true" />
+						Move to trash
+					</Button>
+				</div>
+			</div>
 		</div>
 	{/if}
 
-	<div class={cn('mt-5 transition-[padding] duration-300', selectedCount > 0 && 'pb-44 lg:pb-24')}>
+	<div
+		class={cn('mt-5 transition-[padding] duration-300', selectedCount > 0 && 'pb-[26rem] lg:pb-52')}
+	>
 		{#if gallery.error && !anyUploads}
 			<Card class="items-center px-6 py-16 text-center">
 				<CardContent class="items-center">

@@ -113,7 +113,7 @@
 		},
 	};
 
-	const recent = $derived(gallery.uploads.slice(0, 5));
+	const recent = $derived(gallery.recentUploads);
 	const activeMode = $derived(modes.find((item) => item.id === mode) ?? modes[0]!);
 	const activeLanguageName = $derived(
 		languageChoice === 'auto'
@@ -251,6 +251,7 @@
 	}
 
 	onMount(() => {
+		void gallery.loadRecent();
 		if (page.url.searchParams.has('shareError')) {
 			toasts.error('Shared files could not be received', 'Pick them from your device instead.');
 			history.replaceState(null, '', '/upload');

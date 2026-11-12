@@ -12,6 +12,7 @@
 
 	let dragDepth = 0;
 	let dragging = $state(false);
+	let dragResetTimer: ReturnType<typeof setTimeout> | null = null;
 	const dismissTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 	$effect(() => {
@@ -34,32 +35,67 @@
 		return Array.from(event.dataTransfer?.types ?? []).includes('Files');
 	}
 
+	function clearDragResetTimer(): void {
+		if (dragResetTimer) clearTimeout(dragResetTimer);
+		dragResetTimer = null;
+	}
+
+	function resetDrag(): void {
+		clearDragResetTimer();
+		dragDepth = 0;
+		dragging = false;
+	}
+
+	/** dragover repeats while a file is over the page; stop receiving it and the drag is over. */
+	function armDragReset(): void {
+		clearDragResetTimer();
+		dragResetTimer = setTimeout(resetDrag, 1_500);
+	}
+
 	function onDragEnter(event: DragEvent): void {
 		if (!hasFiles(event)) return;
 		event.preventDefault();
 		dragDepth += 1;
 		dragging = true;
+		armDragReset();
 	}
 
 	function onDragOver(event: DragEvent): void {
 		if (!hasFiles(event)) return;
 		event.preventDefault();
 		if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+		armDragReset();
 	}
 
 	function onDragLeave(event: DragEvent): void {
+		if (!event.relatedTarget) {
+			resetDrag();
+			return;
+		}
 		if (!hasFiles(event)) return;
 		dragDepth = Math.max(0, dragDepth - 1);
-		if (dragDepth === 0) dragging = false;
+		if (dragDepth === 0) resetDrag();
+	}
+
+	/** Capture phase so a child drop handler cannot leave the overlay visible. */
+	function onDropReset(): void {
+		resetDrag();
 	}
 
 	function onDrop(event: DragEvent): void {
+		resetDrag();
 		if (!hasFiles(event)) return;
 		event.preventDefault();
-		dragDepth = 0;
-		dragging = false;
 		const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : [];
 		if (files.length) void gallery.uploadFiles(files);
+	}
+
+	function onDragEnd(): void {
+		resetDrag();
+	}
+
+	function onWindowBlur(): void {
+		resetDrag();
 	}
 
 	function onPaste(event: ClipboardEvent): void {
@@ -91,18 +127,25 @@
 		window.addEventListener('dragenter', onDragEnter);
 		window.addEventListener('dragover', onDragOver);
 		window.addEventListener('dragleave', onDragLeave);
+		window.addEventListener('drop', onDropReset, true);
 		window.addEventListener('drop', onDrop);
+		window.addEventListener('dragend', onDragEnd);
+		window.addEventListener('blur', onWindowBlur);
 		window.addEventListener('paste', onPaste);
 		return () => {
 			window.removeEventListener('dragenter', onDragEnter);
 			window.removeEventListener('dragover', onDragOver);
 			window.removeEventListener('dragleave', onDragLeave);
+			window.removeEventListener('drop', onDropReset, true);
 			window.removeEventListener('drop', onDrop);
+			window.removeEventListener('dragend', onDragEnd);
+			window.removeEventListener('blur', onWindowBlur);
 			window.removeEventListener('paste', onPaste);
 		};
 	});
 
 	onDestroy(() => {
+		clearDragResetTimer();
 		for (const timer of dismissTimers.values()) clearTimeout(timer);
 		dismissTimers.clear();
 	});

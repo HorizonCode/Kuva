@@ -25,6 +25,7 @@ export function startRealtime(): void {
 
 		realtime.onReconnect(() => {
 			void gallery.resync();
+			void gallery.loadRecent(true);
 			if (auth.isAdmin) void admin.resync();
 			void auth.refresh();
 		});

@@ -8,6 +8,7 @@ import type {
 import { RESUMABLE_UPLOAD_CHUNK_BYTES, isRecord } from '@kuva/shared';
 import { apiErrorMessage, getApi, getApiBaseUrl } from '../api';
 import type { RealtimeClient } from './client.svelte';
+import { addRecentUpload, mergeRecentUploads, RECENT_UPLOAD_LIMIT } from './recent';
 import { toasts } from '../toasts.svelte';
 
 export interface UploadTask {
@@ -112,6 +113,9 @@ function shareHeaders(options?: ShareOptions): Record<string, string> {
 
 class GalleryStore {
 	uploads = $state<UploadDTO[]>([]);
+	recentUploads = $state<UploadDTO[]>([]);
+	recentLoading = $state(false);
+	recentLoaded = $state(false);
 	quota = $state<QuotaDTO | null>(null);
 	tasks = $state<UploadTask[]>([]);
 	loading = $state(false);
@@ -138,6 +142,7 @@ class GalleryStore {
 	>();
 	private activeXhrs = new Map<string, XMLHttpRequest>();
 	private cancelled = new Set<string>();
+	private recentRefreshQueued = false;
 
 	get filtered(): UploadDTO[] {
 		return this.uploads;
@@ -192,7 +197,7 @@ class GalleryStore {
 			events.onAny((event) => {
 				switch (event.type) {
 					case 'upload.created': {
-						this.upsertAny(event.payload.upload);
+						this.upsertAny(event.payload.upload, true);
 						const source = event.payload.upload.source;
 						if (source === 'sharex' || source === 'xerahs') {
 							const label = source === 'xerahs' ? 'XerahS' : 'ShareX';
@@ -209,6 +214,7 @@ class GalleryStore {
 						break;
 					case 'upload.trashed': {
 						this.remove(event.payload.upload.id);
+						this.removeRecent(event.payload.upload.id, true);
 						this.upsertTrash(event.payload.upload);
 						this.announce('An upload was moved to trash.');
 						break;
@@ -222,8 +228,10 @@ class GalleryStore {
 					case 'upload.deleted': {
 						const existed =
 							this.uploads.some((upload) => upload.id === event.payload.id) ||
+							this.recentUploads.some((upload) => upload.id === event.payload.id) ||
 							this.trashUploads.some((upload) => upload.id === event.payload.id);
 						this.remove(event.payload.id);
+						this.removeRecent(event.payload.id, true);
 						this.removeFromTrash(event.payload.id);
 						if (existed) this.announce('An upload was deleted.');
 						break;
@@ -284,6 +292,32 @@ class GalleryStore {
 		await this.load(true);
 	}
 
+	async loadRecent(force = false): Promise<void> {
+		if (this.recentLoading) {
+			if (force) this.recentRefreshQueued = true;
+			return;
+		}
+		if (this.recentLoaded && !force) return;
+		const previous = new Map(this.recentUploads.map((upload) => [upload.id, upload]));
+		this.recentLoading = true;
+		try {
+			const { data, error } = await getApi().api.uploads.get({
+				query: { limit: RECENT_UPLOAD_LIMIT },
+			});
+			if (error || !data) return;
+			this.recentUploads = mergeRecentUploads(data.uploads, this.recentUploads, previous);
+			this.recentLoaded = true;
+		} catch {
+			// Keep whatever is known; live uploads can still refresh it.
+		} finally {
+			this.recentLoading = false;
+			if (this.recentRefreshQueued) {
+				this.recentRefreshQueued = false;
+				void this.loadRecent(true);
+			}
+		}
+	}
+
 	async setKindFilter(filter: GalleryFilter): Promise<void> {
 		this.kindFilter = filter;
 		await this.reload();
@@ -338,7 +372,7 @@ class GalleryStore {
 	}
 
 	async fetchUpload(id: string): Promise<UploadDTO | null> {
-		const existing = this.uploads.find((upload) => upload.id === id);
+		const existing = this.findKnownUpload(id);
 		if (existing) return existing;
 		const { data, error } = await getApi().api.uploads({ id }).get();
 		if (error || !data) return null;
@@ -346,23 +380,86 @@ class GalleryStore {
 		return data;
 	}
 
-	upsert(upload: UploadDTO): void {
+	private findKnownUpload(id: string): UploadDTO | undefined {
+		return (
+			this.uploads.find((upload) => upload.id === id) ??
+			this.recentUploads.find((upload) => upload.id === id)
+		);
+	}
+
+	private recordRecent(upload: UploadDTO, isNew = false): void {
+		if (upload.deletedAt) {
+			this.removeRecent(upload.id, true);
+			return;
+		}
+		if (!isNew && !this.recentUploads.some((item) => item.id === upload.id)) return;
+		this.recentUploads = addRecentUpload(this.recentUploads, upload);
+	}
+
+	private removeRecent(id: string, backfill = false): boolean {
+		const next = this.recentUploads.filter((upload) => upload.id !== id);
+		if (next.length === this.recentUploads.length) return false;
+		this.recentUploads = next;
+		if (backfill) void this.loadRecent(true);
+		return true;
+	}
+
+	private adjustCounts(kind: UploadDTO['kind'], delta: number): void {
+		const key = kind === 'image' ? 'image' : kind === 'file' || kind === 'text' ? 'files' : 'link';
+		const counts = { ...this.counts, all: Math.max(0, this.counts.all + delta) };
+		counts[key] = Math.max(0, counts[key] + delta);
+		this.counts = counts;
+	}
+
+	private matchesActiveFilters(upload: UploadDTO): boolean {
+		if (this.kindFilter === 'image' && upload.kind !== 'image') return false;
+		if (this.kindFilter === 'files' && upload.kind !== 'file' && upload.kind !== 'text') {
+			return false;
+		}
+		if (this.kindFilter === 'link' && upload.kind !== 'link') return false;
+
+		const search = this.search.trim().toLowerCase();
+		if (search) {
+			const haystack = `${upload.name}\n${upload.originalName}\n${upload.shortId}`.toLowerCase();
+			if (!haystack.includes(search)) return false;
+		}
+
+		const tag = this.tagFilter.trim().toLowerCase();
+		if (tag && !upload.tags.includes(tag)) return false;
+		return true;
+	}
+
+	upsert(upload: UploadDTO, isNew = false): void {
+		this.recordRecent(upload, isNew);
 		if (upload.deletedAt) {
 			this.remove(upload.id);
 			this.upsertTrash(upload);
 			return;
 		}
 		this.removeFromTrash(upload.id);
+		const matches = this.matchesActiveFilters(upload);
 		const index = this.uploads.findIndex((item) => item.id === upload.id);
-		if (index >= 0) {
-			this.uploads[index] = upload;
-		} else {
+		if (index < 0) {
+			if (!matches) return;
 			this.uploads = [upload, ...this.uploads];
+			this.total += 1;
+			this.adjustCounts(upload.kind, 1);
+			return;
+		}
+		if (!matches) {
+			this.remove(upload.id);
+			return;
+		}
+		const previous = this.uploads[index];
+		this.uploads[index] = upload;
+		if (previous.kind !== upload.kind) {
+			this.adjustCounts(previous.kind, -1);
+			this.adjustCounts(upload.kind, 1);
 		}
 	}
 
-	upsertAny(upload: UploadDTO): void {
-		this.upsert(upload);
+	upsertAny(upload: UploadDTO, isNew = false): void {
+		this.upsert(upload, isNew);
 	}
 
 	upsertTrash(upload: UploadDTO): void {
@@ -381,8 +478,12 @@ class GalleryStore {
 	}
 
 	remove(id: string): void {
+		const removed = this.uploads.find((upload) => upload.id === id);
 		this.uploads = this.uploads.filter((upload) => upload.id !== id);
-		this.total = Math.max(0, this.total - 1);
+		if (removed) {
+			this.total = Math.max(0, this.total - 1);
+			this.adjustCounts(removed.kind, -1);
+		}
 		this.selectedIds = this.selectedIds.filter((selected) => selected !== id);
 	}
 
@@ -485,22 +586,33 @@ class GalleryStore {
 	async deleteOne(id: string): Promise<boolean> {
 		const snapshot = [...this.uploads];
 		const trashSnapshot = [...this.trashUploads];
+		const recentSnapshot = [...this.recentUploads];
+		const totalSnapshot = this.total;
+		const countsSnapshot = { ...this.counts };
 		const upload = snapshot.find((item) => item.id === id);
 		this.remove(id);
+		const leftRecent = this.removeRecent(id);
 		if (upload) this.upsertTrash({ ...upload, deletedAt: new Date().toISOString() });
 		try {
 			const { error } = await getApi().api.uploads({ id }).delete();
 			if (error) {
 				this.uploads = snapshot;
 				this.trashUploads = trashSnapshot;
+				this.recentUploads = recentSnapshot;
+				this.total = totalSnapshot;
+				this.counts = countsSnapshot;
 				toasts.error('Delete failed', apiErrorMessage(error, 'The upload was restored.'));
 				return false;
 			}
+			if (leftRecent) void this.loadRecent(true);
 			toasts.success('Moved to trash', upload?.name);
 			return true;
 		} catch (error) {
 			this.uploads = snapshot;
 			this.trashUploads = trashSnapshot;
+			this.recentUploads = recentSnapshot;
+			this.total = totalSnapshot;
+			this.counts = countsSnapshot;
 			toasts.error('Delete failed', apiErrorMessage(error, 'The upload was restored.'));
 			return false;
 		}
@@ -511,24 +623,30 @@ class GalleryStore {
 		if (ids.length === 0) return false;
 		const snapshot = [...this.uploads];
 		const trashSnapshot = [...this.trashUploads];
+		const recentSnapshot = [...this.recentUploads];
 		const deletedAt = new Date().toISOString();
+		let leftRecent = false;
 		for (const upload of this.selected) this.upsertTrash({ ...upload, deletedAt });
 		this.uploads = this.uploads.filter((upload) => !ids.includes(upload.id));
+		for (const id of ids) leftRecent = this.removeRecent(id) || leftRecent;
 		this.selectedIds = [];
 		try {
 			const { error } = await getApi().api.uploads['bulk-delete'].post({ ids });
 			if (error) {
 				this.uploads = snapshot;
 				this.trashUploads = trashSnapshot;
+				this.recentUploads = recentSnapshot;
 				toasts.error('Bulk delete failed', apiErrorMessage(error, 'Your uploads were restored.'));
 				return false;
 			}
+			if (leftRecent) void this.loadRecent(true);
 			toasts.success(`${ids.length} ${ids.length === 1 ? 'upload' : 'uploads'} moved to trash`);
 			await this.reload();
 			return true;
 		} catch (error) {
 			this.uploads = snapshot;
 			this.trashUploads = trashSnapshot;
+			this.recentUploads = recentSnapshot;
 			toasts.error('Bulk delete failed', apiErrorMessage(error, 'Your uploads were restored.'));
 			return false;
 		}
@@ -540,7 +658,7 @@ class GalleryStore {
 			toasts.error('Name cannot be empty');
 			return false;
 		}
-		const previous = this.uploads.find((upload) => upload.id === id);
+		const previous = this.findKnownUpload(id);
 		if (!previous) return false;
 		this.upsert({ ...previous, name: clean });
 		try {
@@ -563,7 +681,7 @@ class GalleryStore {
 		id: string,
 		input: UpdateShareInput,
 	): Promise<{ upload: UploadDTO } | { error: string }> {
-		const previous = this.uploads.find((upload) => upload.id === id);
+		const previous = this.findKnownUpload(id);
 		if (!previous) return { error: 'Upload not found.' };
 		const optimistic: UploadDTO = {
 			...previous,
@@ -698,7 +816,7 @@ class GalleryStore {
 				return false;
 			}
 			const parsed = parseUploadResponse(text);
-			this.upsert(parsed.upload);
+			this.upsert(parsed.upload, true);
 			toasts.success(successMessage, parsed.upload.url);
 			return true;
 		} catch (error) {
@@ -720,7 +838,7 @@ class GalleryStore {
 					? await this.uploadResumable(file, taskId, kind, options)
 					: await this.uploadDirect(file, taskId, kind, options);
 			this.uploadInputs.delete(taskId);
-			this.upsert(upload);
+			this.upsert(upload, true);
 			this.patchTask(taskId, {
 				progress: 100,
 				uploadedBytes: upload.sizeBytes,

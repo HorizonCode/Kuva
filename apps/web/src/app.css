@@ -450,7 +450,7 @@
 		left: 50%;
 		bottom: calc(5.8rem + env(safe-area-inset-bottom));
 		z-index: 45;
-		width: min(44rem, calc(100vw - 2rem));
+		width: min(54rem, calc(100vw - 2rem));
 		transform: translateX(-50%);
 		animation: bar-in 320ms var(--ease-out-soft) both;
 	}
@@ -924,7 +924,9 @@
 
 @media (min-width: 1024px) {
 	.selection-bar {
+		left: calc(50% + 112px);
 		bottom: 1.5rem;
+		width: min(54rem, calc(100vw - 224px - 4rem));
 	}
 }
 
