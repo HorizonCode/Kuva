@@ -23,7 +23,13 @@ import {
 } from 'drizzle-orm/pg-core';
 
 export const userRole = pgEnum('user_role', ['admin', 'user']);
-export const uploadStatus = pgEnum('upload_status', ['processing', 'ready', 'failed']);
+export const uploadStatus = pgEnum('upload_status', [
+	'processing',
+	'ready',
+	'failed',
+	'quarantined',
+]);
+export const virusScanStatus = pgEnum('virus_scan_status', ['unscanned', 'clean', 'infected']);
 export const uploadSource = pgEnum('upload_source', ['web', 'sharex', 'xerahs', 'api']);
 export const uploadKind = pgEnum('upload_kind', ['image', 'file', 'text', 'link']);
 
@@ -226,6 +232,7 @@ export const uploads = pgTable(
 		previewDisabled: boolean('preview_disabled').notNull().default(false),
 		shareDisabled: boolean('share_disabled').notNull().default(false),
 		status: uploadStatus('status').notNull().default('processing'),
+		scanStatus: virusScanStatus('scan_status').notNull().default('unscanned'),
 		source: uploadSource('source').notNull().default('api'),
 		deleteTokenHash: text('delete_token_hash').notNull(),
 		passwordHash: text('password_hash'),

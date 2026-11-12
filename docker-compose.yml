@@ -30,6 +30,24 @@ services:
     # Deliberately not published to the host. Invitation codes are a private
     # registration capability and never need to be reached directly.
 
+  # Started by default. The image runs clamd and freshclam together; signature
+  # updates are checked hourly and the database persists in kuva-clamav.
+  # Set CLAMAV_ENABLED=false in .env to skip scanning, or remove this service
+  # and the API dependency for an external clamd.
+  clamav:
+    image: clamav/clamav:stable
+    restart: unless-stopped
+    environment:
+      FRESHCLAM_CHECKS: ${FRESHCLAM_CHECKS:-24}
+    volumes:
+      - kuva-clamav:/var/lib/clamav
+    healthcheck:
+      test: ['CMD-SHELL', 'clamdcheck.sh']
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 2m
+
   api:
     build:
       context: .
@@ -51,6 +69,10 @@ services:
       MAX_FILE_SIZE: ${MAX_FILE_SIZE:-26214400}
       ALLOWED_TYPES: ${ALLOWED_TYPES:-image/png,image/jpeg,image/gif,image/webp,image/avif,image/svg+xml}
       STRIP_METADATA: ${STRIP_METADATA:-true}
+      CLAMAV_ENABLED: ${CLAMAV_ENABLED:-true}
+      CLAMAV_HOST: ${CLAMAV_HOST:-clamav}
+      CLAMAV_PORT: ${CLAMAV_PORT:-3310}
+      CLAMAV_TIMEOUT_MS: ${CLAMAV_TIMEOUT_MS:-30000}
       DEFAULT_QUOTA_BYTES: ${DEFAULT_QUOTA_BYTES:-5368709120}
       SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-30}
       UPLOAD_RATE_LIMIT: ${UPLOAD_RATE_LIMIT:-30}
@@ -66,6 +88,8 @@ services:
       postgres:
         condition: service_healthy
       dragonfly:
+        condition: service_healthy
+      clamav:
         condition: service_healthy
     healthcheck:
       test:
@@ -147,5 +171,6 @@ volumes:
   kuva-postgres:
   kuva-uploads:
   kuva-dragonfly:
+  kuva-clamav:
   kuva-caddy-data:
   kuva-caddy-config:

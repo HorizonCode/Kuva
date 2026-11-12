@@ -17,12 +17,16 @@ import {
 	UPLOAD_SOURCES,
 	UPLOAD_STATUSES,
 	USER_ROLES,
+	VIRUS_SCAN_STATUSES,
 } from './constants.ts';
 
 /** TypeBox is the source of truth for payloads shared between API and web. */
 
 export const UserRoleSchema = Type.Union(USER_ROLES.map((role) => Type.Literal(role)));
 export const UploadStatusSchema = Type.Union(UPLOAD_STATUSES.map((status) => Type.Literal(status)));
+export const VirusScanStatusSchema = Type.Union(
+	VIRUS_SCAN_STATUSES.map((status) => Type.Literal(status)),
+);
 export const UploadSourceSchema = Type.Union(UPLOAD_SOURCES.map((source) => Type.Literal(source)));
 export const ApiKeyScopeSchema = Type.Union(API_KEY_SCOPES.map((scope) => Type.Literal(scope)));
 export const UploadKindSchema = Type.Union(UPLOAD_KINDS.map((kind) => Type.Literal(kind)));
@@ -160,6 +164,7 @@ export const UploadDTOSchema = Type.Object({
 	maxDownloads: Type.Union([Type.Number(), Type.Null()]),
 	tags: Type.Array(Type.String()),
 	status: UploadStatusSchema,
+	scanStatus: VirusScanStatusSchema,
 	passwordProtected: Type.Boolean(),
 	deleteOnRead: Type.Boolean(),
 	previewDisabled: Type.Boolean(),
@@ -228,6 +233,7 @@ export const PublicShareDTOSchema = Type.Object({
 	height: Type.Union([Type.Number(), Type.Null()]),
 	views: Type.Number(),
 	status: UploadStatusSchema,
+	scanStatus: VirusScanStatusSchema,
 	createdAt: Type.String(),
 	passwordProtected: Type.Boolean(),
 	deleteOnRead: Type.Boolean(),

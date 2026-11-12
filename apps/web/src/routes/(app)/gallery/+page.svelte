@@ -520,12 +520,20 @@
 							{#if upload.status !== 'ready'}
 								<Badge
 									variant="outline"
-									class="border-yellow/20 bg-crust/75 text-yellow absolute top-2.5 right-2.5 gap-1 backdrop-blur-sm"
+									class={cn(
+										'bg-crust/75 absolute top-2.5 right-2.5 gap-1 backdrop-blur-sm',
+										upload.status === 'quarantined'
+											? 'border-red/25 text-red bg-crust/85'
+											: 'border-yellow/20 text-yellow',
+									)}
 								>
 									{#if upload.status === 'processing'}
 										<Loader2 class="size-2.5 animate-spin" aria-hidden="true" />
 									{/if}
-									<MorphText text={upload.status} scale={false} />
+									<MorphText
+										text={upload.status === 'quarantined' ? 'Quarantined' : upload.status}
+										scale={false}
+									/>
 								</Badge>
 							{:else if upload.source === 'sharex' || upload.source === 'xerahs'}
 								<Badge

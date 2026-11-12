@@ -41,6 +41,8 @@
 		Music,
 		Search,
 		Share2,
+		ShieldAlert,
+		ShieldCheck,
 		Timer,
 		X,
 	} from '@lucide/svelte';
@@ -830,6 +832,29 @@
 {/snippet}
 
 <div class="page-enter" class:h-full={data.fullscreen}>
+	{#if share.kind === 'image' || share.kind === 'file'}
+		{#if share.scanStatus === 'clean'}
+			<div class="mb-3 flex sm:mb-4">
+				<span
+					class="border-green/20 bg-green/8 text-green inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-medium"
+				>
+					<ShieldCheck class="size-3.5" aria-hidden="true" />
+					Scanned for malicious content
+				</span>
+			</div>
+		{:else if share.scanStatus === 'unscanned'}
+			<div
+				class="border-yellow/20 bg-yellow/8 text-yellow mb-3 flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-[11px] leading-5 sm:mb-4"
+				role="status"
+			>
+				<ShieldAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+				<p>
+					<span class="font-semibold">Not scanned.</span> This file could not be checked for malicious
+					content.
+				</p>
+			</div>
+		{/if}
+	{/if}
 	{#if shareCodeTarget}
 		<div class="mb-3 flex justify-end sm:mb-4">
 			<UiButton

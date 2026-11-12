@@ -1,0 +1,2 @@
+CREATE TYPE "public"."virus_scan_status" AS ENUM('unscanned', 'clean', 'infected');--> statement-breakpoint
+ALTER TABLE "uploads" ADD COLUMN "scan_status" "virus_scan_status" DEFAULT 'unscanned' NOT NULL;

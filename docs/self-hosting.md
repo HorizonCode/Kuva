@@ -92,6 +92,7 @@ What the compose stack does:
 
 - `postgres` — PostgreSQL 17, healthy-gated, **not published to the host**, named volume `kuva-postgres`.
 - `dragonfly` — DragonflyDB for hashed, expiring invitation codes, named volume `kuva-dragonfly`.
+- `clamav` — ClamAV virus scanner, started by default with signature data on named volume `kuva-clamav`.
 - `api` — migrations on boot, non-root Bun process, uploads on named volume `kuva-uploads` or the `UPLOADS_HOST_PATH` bind mount, health check `/api/health`; internal port `3001` only.
 - `cleanup` — separate non-root Bun worker that deletes expired uploads, files and quota usage on a schedule.
 - `web` — SvelteKit built with `svelte-adapter-bun`, health check `/healthz`; internal port `3000` only.
@@ -173,40 +174,60 @@ The manual equivalent for the non-destructive path is `docker compose down --rem
 
 All variables are documented in [`.env.example`](../.env.example). The important ones:
 
-| Variable                                      | Default                         | Purpose                                                                                                     |
-| --------------------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `BASE_URL`                                    | `http://localhost:3001`         | Fallback public app/API/image origin until one is set in Admin → Instance → Network.                        |
-| `WEB_ORIGIN`                                  | `http://localhost:3001`         | Fallback credentialed CORS + WebSocket origin. The stored public URL overrides both.                        |
-| `PUBLIC_API_URL`                              | empty                           | API base URL read by the web app. Empty means same-origin; proxy routes API paths.                          |
-| `INTERNAL_API_URL`                            | `http://api:3001`               | Server-side API origin used by SvelteKit share page loads and the unlock action. Dev sets it automatically. |
-| `APP_PORT`                                    | `3001`                          | The single published port for the bundled Caddy proxy.                                                      |
-| `DATABASE_URL`                                | —                               | PostgreSQL URL for the API. Required.                                                                       |
-| `TEST_DATABASE_URL`                           | —                               | Separate database for `bun test`.                                                                           |
-| `REDIS_URL`                                   | `redis://localhost:6379`        | DragonflyDB URL for invitation codes. Compose uses `redis://dragonfly:6379`.                                |
-| `DRAGONFLY_PORT` / `TEST_REDIS_URL`           | `6379` / DB `15`                | Dev container port and the isolated Redis database used by tests.                                           |
-| `SESSION_SECRET`                              | —                               | Signs session/key hashes. Required in production; use `openssl rand -base64 48`.                            |
-| `STORAGE_PATH`                                | `./data/uploads`                | Original and thumbnail directory. Compose overrides to `/data/uploads`.                                     |
-| `STORAGE_LOW_SPACE_PERCENT`                   | `90`                            | Admin warning threshold for uploads-volume usage. Must be between 1 and 100.                                |
-| `SMART_DEVICE`                                | empty                           | Optional uploads block device for SMART checks; empty resolves it from `STORAGE_PATH`.                      |
-| `SMART_DEVICE_TYPE`                           | empty                           | Optional smartctl `-d` type (`scsi`, `sat`, `ata`, `nvme`) when auto-detection fails.                       |
-| `SMART_CHECK_INTERVAL_MS`                     | `900000`                        | Background SMART check interval. A failing result raises an admin warning (minimum 60000).                  |
-| `UPLOADS_HOST_PATH`                           | empty                           | Docker-only host directory bind-mounted at `/data/uploads`; empty uses the `kuva-uploads` named volume.     |
-| `MAX_FILE_SIZE`                               | `26214400` (25 MiB)             | Per-file upload limit. Keep proxy body limits at least as large.                                            |
-| `ALLOWED_TYPES`                               | PNG, JPEG, GIF, WebP, AVIF, SVG | MIME allowlist; file signatures are independently verified.                                                 |
-| `STRIP_METADATA`                              | `true`                          | Re-encodes non-animated images to remove EXIF/GPS.                                                          |
-| `DEFAULT_QUOTA_BYTES`                         | `5368709120` (5 GiB)            | Quota assigned to new users.                                                                                |
-| `SESSION_TTL_DAYS`                            | `30`                            | Session lifetime.                                                                                           |
-| `UPLOAD_RATE_LIMIT` / `UPLOAD_RATE_WINDOW_MS` | `30` / `60000`                  | Per-user upload limit.                                                                                      |
-| `LOGIN_RATE_LIMIT`                            | `10`                            | Failed sign-ins per IP+username per five minutes.                                                           |
-| `INVITATION_RATE_LIMIT`                       | `10`                            | Invitation-code checks per IP per five minutes.                                                             |
-| `EXPIRED_CLEANUP_INTERVAL_MS`                 | `60000`                         | How often the cleanup worker sweeps expired uploads.                                                        |
-| `EXPIRED_CLEANUP_BATCH_SIZE`                  | `100`                           | Expired uploads removed per database batch (1–1000).                                                        |
-| `INSTANCE_ID`                                 | random                          | Stable unique id per API replica for NOTIFY de-duplication.                                                 |
-| `NOTIFY_CHANNEL`                              | `kuva_events`                   | PostgreSQL channel for cross-instance realtime.                                                             |
+| Variable                                      | Default                          | Purpose                                                                                                     |
+| --------------------------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `BASE_URL`                                    | `http://localhost:3001`          | Fallback public app/API/image origin until one is set in Admin → Instance → Network.                        |
+| `WEB_ORIGIN`                                  | `http://localhost:3001`          | Fallback credentialed CORS + WebSocket origin. The stored public URL overrides both.                        |
+| `PUBLIC_API_URL`                              | empty                            | API base URL read by the web app. Empty means same-origin; proxy routes API paths.                          |
+| `INTERNAL_API_URL`                            | `http://api:3001`                | Server-side API origin used by SvelteKit share page loads and the unlock action. Dev sets it automatically. |
+| `APP_PORT`                                    | `3001`                           | The single published port for the bundled Caddy proxy.                                                      |
+| `DATABASE_URL`                                | —                                | PostgreSQL URL for the API. Required.                                                                       |
+| `TEST_DATABASE_URL`                           | —                                | Separate database for `bun test`.                                                                           |
+| `REDIS_URL`                                   | `redis://localhost:6379`         | DragonflyDB URL for invitation codes. Compose uses `redis://dragonfly:6379`.                                |
+| `DRAGONFLY_PORT` / `TEST_REDIS_URL`           | `6379` / DB `15`                 | Dev container port and the isolated Redis database used by tests.                                           |
+| `SESSION_SECRET`                              | —                                | Signs session/key hashes. Required in production; use `openssl rand -base64 48`.                            |
+| `STORAGE_PATH`                                | `./data/uploads`                 | Original and thumbnail directory. Compose overrides to `/data/uploads`.                                     |
+| `STORAGE_LOW_SPACE_PERCENT`                   | `90`                             | Admin warning threshold for uploads-volume usage. Must be between 1 and 100.                                |
+| `SMART_DEVICE`                                | empty                            | Optional uploads block device for SMART checks; empty resolves it from `STORAGE_PATH`.                      |
+| `SMART_DEVICE_TYPE`                           | empty                            | Optional smartctl `-d` type (`scsi`, `sat`, `ata`, `nvme`) when auto-detection fails.                       |
+| `SMART_CHECK_INTERVAL_MS`                     | `900000`                         | Background SMART check interval. A failing result raises an admin warning (minimum 60000).                  |
+| `UPLOADS_HOST_PATH`                           | empty                            | Docker-only host directory bind-mounted at `/data/uploads`; empty uses the `kuva-uploads` named volume.     |
+| `MAX_FILE_SIZE`                               | `26214400` (25 MiB)              | Per-file upload limit. Keep proxy body limits at least as large.                                            |
+| `ALLOWED_TYPES`                               | PNG, JPEG, GIF, WebP, AVIF, SVG  | MIME allowlist; file signatures are independently verified.                                                 |
+| `STRIP_METADATA`                              | `true`                           | Re-encodes non-animated images to remove EXIF/GPS.                                                          |
+| `CLAMAV_ENABLED`                              | `true` in Compose, `false` local | Scan images and files with clamd; flagged uploads are quarantined and never published.                      |
+| `CLAMAV_HOST` / `CLAMAV_PORT`                 | `clamav` / `3310`                | clamd address. Compose uses the bundled `clamav` service; host installs usually use `127.0.0.1`.            |
+| `CLAMAV_TIMEOUT_MS`                           | `30000`                          | Scan timeout. A timeout or connection failure rejects the upload instead of storing it unscanned.           |
+| `FRESHCLAM_CHECKS`                            | `24`                             | Signature update checks per day in the bundled ClamAV container (24 = hourly).                              |
+| `DEFAULT_QUOTA_BYTES`                         | `5368709120` (5 GiB)             | Quota assigned to new users.                                                                                |
+| `SESSION_TTL_DAYS`                            | `30`                             | Session lifetime.                                                                                           |
+| `UPLOAD_RATE_LIMIT` / `UPLOAD_RATE_WINDOW_MS` | `30` / `60000`                   | Per-user upload limit.                                                                                      |
+| `LOGIN_RATE_LIMIT`                            | `10`                             | Failed sign-ins per IP+username per five minutes.                                                           |
+| `INVITATION_RATE_LIMIT`                       | `10`                             | Invitation-code checks per IP per five minutes.                                                             |
+| `EXPIRED_CLEANUP_INTERVAL_MS`                 | `60000`                          | How often the cleanup worker sweeps expired uploads.                                                        |
+| `EXPIRED_CLEANUP_BATCH_SIZE`                  | `100`                            | Expired uploads removed per database batch (1–1000).                                                        |
+| `INSTANCE_ID`                                 | random                           | Stable unique id per API replica for NOTIFY de-duplication.                                                 |
+| `NOTIFY_CHANNEL`                              | `kuva_events`                    | PostgreSQL channel for cross-instance realtime.                                                             |
 
 `NODE_ENV=production` makes `SESSION_SECRET` mandatory and prevents the development fallback. Cookies become `Secure` when the effective public origin uses `https://`.
 
 If your existing `.env` pins `ALLOWED_TYPES`, add `image/svg+xml` to that list to enable SVG uploads.
+
+### Virus scanning (ClamAV)
+
+The bundled Compose stack starts ClamAV and enables scanning by default. The API waits for the scanner's health check, and images and files are streamed to clamd before storage. A flagged upload is kept as a `quarantined` row for the owner and admin activity, its storage is refunded, and it is never served at a public link; admins receive a live notification and an audit event. If clamd is enabled but unreachable or times out, the upload fails with a service error rather than being stored unscanned.
+
+The `clamav` service downloads signature databases on first start, so the first boot can take a couple of minutes. The image runs `freshclam` alongside `clamd`, checks for updates hourly by default, and clamd reloads the updated databases automatically. Signature data is kept in the `kuva-clamav` volume across restarts. Set `FRESHCLAM_CHECKS` to change the daily check count. Public image and file pages show whether the stored file was scanned. Existing uploads and files stored while scanning was disabled show that they could not be checked for malicious content.
+
+To disable scanning in Compose, set `CLAMAV_ENABLED=false` in `.env` and restart the API. For a local Bun development server, start the optional scanner container and point the API at it:
+
+```bash
+docker compose -f docker-compose.dev.yml --profile clamav up -d clamav
+# .env
+CLAMAV_ENABLED=true
+CLAMAV_HOST=127.0.0.1
+bun run dev
+```
 
 At startup the API logs a SMART preflight result. It checks whether `smartctl` is available (with `diskutil` as the macOS fallback) and whether the uploads block device is a readable block device. A failed check is logged as a warning and does not prevent the API from starting; scheduled SMART checks report `unavailable` until the host is configured.
 

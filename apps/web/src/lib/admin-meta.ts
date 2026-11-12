@@ -39,4 +39,5 @@ export const uploadStatusMeta = {
 	ready: { label: 'Ready', chipClass: 'border-green/25 bg-green/8 text-green' },
 	processing: { label: 'Processing', chipClass: 'border-yellow/25 bg-yellow/8 text-yellow' },
 	failed: { label: 'Failed', chipClass: 'border-red/25 bg-red/8 text-red' },
+	quarantined: { label: 'Quarantined', chipClass: 'border-red/30 bg-red/10 text-red' },
 } as const;

@@ -11,8 +11,11 @@ export type UserRole = (typeof USER_ROLES)[number];
 export const INVITATION_STATUSES = ['active', 'used', 'revoked'] as const;
 export type InvitationStatus = (typeof INVITATION_STATUSES)[number];
 
-export const UPLOAD_STATUSES = ['processing', 'ready', 'failed'] as const;
+export const UPLOAD_STATUSES = ['processing', 'ready', 'failed', 'quarantined'] as const;
 export type UploadStatus = (typeof UPLOAD_STATUSES)[number];
+
+export const VIRUS_SCAN_STATUSES = ['unscanned', 'clean', 'infected'] as const;
+export type VirusScanStatus = (typeof VIRUS_SCAN_STATUSES)[number];
 
 export const UPLOAD_SOURCES = ['web', 'sharex', 'xerahs', 'api'] as const;
 export type UploadSource = (typeof UPLOAD_SOURCES)[number];
@@ -169,6 +172,7 @@ export const AUDIT_ACTIONS = [
 	'invitation.revoked',
 	'instance.updated',
 	'instance.storage_updated',
+	'upload.quarantined',
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
@@ -191,4 +195,5 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
 	'invitation.revoked': 'Invitation revoked',
 	'instance.updated': 'Instance settings updated',
 	'instance.storage_updated': 'Storage retention updated',
+	'upload.quarantined': 'Upload quarantined by virus scan',
 };

@@ -15,6 +15,7 @@ import {
 	type UploadResponse,
 	type UploadSource,
 	type UserRole,
+	type VirusScanStatus,
 } from '@kuva/shared';
 import { and, desc, eq, ilike, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { customAlphabet } from 'nanoid';
@@ -36,6 +37,8 @@ import type { RealtimeHub } from '@kuva/realtime';
 import { hashDeleteToken, hashPassword, validatePassword, verifyPassword } from '../lib/auth';
 import { toUploadDTO } from '../lib/dto';
 import { ApiError, forbidden, isUniqueViolation, notFound, unauthorized } from '../lib/errors';
+import { recordAudit } from './audit';
+import { scanUpload } from './clamav';
 import { detectImageType, processImage, type DetectedImage } from '../lib/image';
 import {
 	createShareSalt,
@@ -155,6 +158,7 @@ interface InsertUploadInput {
 	extension: string;
 	sizeBytes: number;
 	status: 'processing' | 'ready';
+	scanStatus?: VirusScanStatus;
 	source: UploadSource;
 	textContent?: string | null;
 	targetUrl?: string | null;
@@ -225,6 +229,7 @@ async function insertUploadRow(
 				extension: input.extension.slice(0, 16),
 				sizeBytes: input.sizeBytes,
 				status: input.status,
+				scanStatus: input.scanStatus ?? 'unscanned',
 				source: input.source,
 				textContent: input.textContent ?? null,
 				targetUrl: input.targetUrl ?? null,
@@ -288,6 +293,71 @@ async function allocateUpload(
 	return { row, deleteToken };
 }
 
+class QuarantinedUploadError extends ApiError {
+	constructor() {
+		super(
+			422,
+			'The upload was blocked by the virus scanner and quarantined for an administrator.',
+			'quarantined',
+		);
+	}
+}
+
+/** Keep an audit row for the rejected upload but refund its storage reservation. */
+async function quarantineUpload(
+	row: UploadRow,
+	user: UserRow,
+	deps: UploadServiceDeps,
+	signature: string | null,
+): Promise<void> {
+	const [quarantined] = await db.transaction(async (tx) => {
+		const [updated] = await tx
+			.update(uploads)
+			// No bytes are stored, so the retention size is cleared to match the refund.
+			.set({
+				status: 'quarantined',
+				scanStatus: 'infected',
+				sizeBytes: 0,
+				updatedAt: new Date(),
+			})
+			.where(eq(uploads.id, row.id))
+			.returning();
+		await tx
+			.update(users)
+			.set({
+				storageUsedBytes: sql`GREATEST(0, ${users.storageUsedBytes} - ${Number(row.sizeBytes)})`,
+				updatedAt: new Date(),
+			})
+			.where(eq(users.id, row.userId));
+		return [updated];
+	});
+	if (!quarantined) throw new Error('Quarantined upload disappeared');
+
+	const upload = toUploadDTO(quarantined, config.baseUrl);
+	await deps.hub.publishToUser(row.userId, createEvent('upload.updated', { upload }));
+	await deps.hub.publishToAdmins(
+		createEvent('upload.quarantined', {
+			upload,
+			reason: signature ?? 'Unknown signature',
+			username: user.username,
+		}),
+	);
+	await recordAudit({
+		actor: user,
+		action: 'upload.quarantined',
+		targetType: 'upload',
+		targetId: row.id,
+		targetLabel: row.name,
+		metadata: {
+			signature: signature ?? 'Unknown signature',
+			mimeType: row.mimeType,
+			sizeBytes: Number(row.sizeBytes),
+		},
+	});
+	await publishQuota(deps.hub, row.userId);
+	deps.stats.publishSoon();
+}
+
 async function rollbackProcessingUpload(row: UploadRow, deps: UploadServiceDeps): Promise<void> {
 	await removeUploadFiles(row.shortId, row.extension);
 	try {
@@ -312,10 +382,14 @@ async function rollbackProcessingUpload(row: UploadRow, deps: UploadServiceDeps)
 	deps.stats.publishSoon();
 }
 
-async function markReady(row: UploadRow, deps: UploadServiceDeps): Promise<UploadRow> {
+async function markReady(
+	row: UploadRow,
+	deps: UploadServiceDeps,
+	scanStatus: VirusScanStatus,
+): Promise<UploadRow> {
 	const [readyRow] = await db
 		.update(uploads)
-		.set({ status: 'ready', updatedAt: new Date() })
+		.set({ status: 'ready', scanStatus, updatedAt: new Date() })
 		.where(eq(uploads.id, row.id))
 		.returning();
 	if (!readyRow) throw new Error('Upload disappeared while processing');
@@ -372,6 +446,12 @@ export async function saveUpload(
 	);
 
 	try {
+		const scan = await scanUpload(input.buffer);
+		if (!scan.clean) {
+			await quarantineUpload(row, input.user, deps, scan.signature);
+			throw new QuarantinedUploadError();
+		}
+
 		const processed = await processImage(input.buffer, input.detected, config.stripMetadata);
 
 		const original = protection
@@ -394,6 +474,7 @@ export async function saveUpload(
 					thumbWidth: processed.thumbWidth,
 					thumbHeight: processed.thumbHeight,
 					status: 'ready',
+					scanStatus: scan.scanned ? 'clean' : 'unscanned',
 					updatedAt: new Date(),
 				})
 				.where(eq(uploads.id, row.id))
@@ -424,6 +505,7 @@ export async function saveUpload(
 
 		return responseFor(readyRow, deleteToken);
 	} catch (error) {
+		if (error instanceof QuarantinedUploadError) throw error;
 		await rollbackProcessingUpload(row, deps);
 		if (error instanceof ApiError) throw error;
 		console.error('[kuva] upload processing failed', error);
@@ -467,11 +549,18 @@ export async function saveFileUpload(
 	);
 
 	try {
+		const scan = await scanUpload(input.buffer);
+		if (!scan.clean) {
+			await quarantineUpload(row, input.user, deps, scan.signature);
+			throw new QuarantinedUploadError();
+		}
+
 		const content = protection ? encryptShareContent(input.buffer, protection.key) : input.buffer;
 		await writeOriginal(row.shortId, row.extension, content);
-		const readyRow = await markReady(row, deps);
+		const readyRow = await markReady(row, deps, scan.scanned ? 'clean' : 'unscanned');
 		return responseFor(readyRow, deleteToken);
 	} catch (error) {
+		if (error instanceof QuarantinedUploadError) throw error;
 		await rollbackProcessingUpload(row, deps);
 		if (error instanceof ApiError) throw error;
 		console.error('[kuva] file upload failed', error);
@@ -680,6 +769,7 @@ export async function findPublicUploadByShortId(shortId: string): Promise<Upload
 	const row = await findUploadByShortId(shortId);
 	return row &&
 		!row.deletedAt &&
+		row.status !== 'quarantined' &&
 		!row.shareDisabled &&
 		!isUploadExpired(row) &&
 		!hasReachedDownloadLimit(row)

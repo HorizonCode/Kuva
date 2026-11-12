@@ -686,6 +686,10 @@ function pageStyles(): string {
 		h1 { font-size: clamp(24px, 4vw, 36px); letter-spacing: -.035em; line-height: 1.1; margin: 0 0 8px; color: #cdd6f4; }
 		.details { color: #a6adc8; font-size: 14px; display: flex; flex-wrap: wrap; gap: 8px 16px; }
 		.details span { display: inline-flex; align-items: center; gap: 6px; }
+		.scan-note { display: inline-flex; align-items: flex-start; gap: 7px; margin: 12px 0 0; padding: 6px 10px; border: 1px solid; border-radius: 12px; font-size: 12px; line-height: 1.5; }
+		.scan-note strong { font-weight: 650; }
+		.scan-note.clean { color: #a6e3a1; border-color: rgba(166,227,161,.22); background: rgba(166,227,161,.07); }
+		.scan-note.warning { color: #f9e2af; border-color: rgba(249,226,175,.22); background: rgba(249,226,175,.07); }
 		.actions { display: flex; gap: 10px; flex-wrap: wrap; }
 		a.button {
 			display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: 11px;
@@ -1035,6 +1039,17 @@ function pagePath(upload: UploadRow): string {
 	return `/l/${upload.shortId}`;
 }
 
+function scanNote(upload: UploadRow): string {
+	if (upload.kind !== 'image' && upload.kind !== 'file') return '';
+	if (upload.scanStatus === 'clean') {
+		return '<p class="scan-note clean"><span aria-hidden="true">✓</span> Scanned for malicious content</p>';
+	}
+	if (upload.scanStatus === 'unscanned') {
+		return '<p class="scan-note warning"><span aria-hidden="true">!</span><span><strong>Not scanned.</strong> This file could not be checked for malicious content.</span></p>';
+	}
+	return '';
+}
+
 function imagePage(upload: UploadRow, views: number, fontVersion: string): string {
 	const rawUrl = `${config.baseUrl}/i/${upload.shortId}/raw`;
 	const pageUrl = `${config.baseUrl}/i/${upload.shortId}`;
@@ -1072,6 +1087,7 @@ function imagePage(upload: UploadRow, views: number, fontVersion: string): strin
 					<span>${escapeHtml(upload.mimeType)}</span>
 					<span>${escapeHtml(formatDate(upload.createdAt.toISOString()))}</span>
 				</div>
+				${scanNote(upload)}
 			</div>
 			<div class="actions">
 				<a class="button" href="${rawUrl}" download="${escapeHtml(upload.originalName)}">Download original</a>
@@ -1108,6 +1124,7 @@ function filePage(upload: UploadRow, fontVersion: string): string {
 			<div>
 				<h1>${escapeHtml(upload.name)}</h1>
 				<p class="details">Shared file on Kuva</p>
+				${scanNote(upload)}
 			</div>
 			<div class="actions">
 				<a class="button" href="${rawUrl}" download="${filename}">Download file</a>
@@ -1665,6 +1682,7 @@ function publicShareDto(
 		height: upload.height,
 		views: Number(upload.views),
 		status: upload.status,
+		scanStatus: upload.scanStatus,
 		createdAt: upload.createdAt.toISOString(),
 		passwordProtected: isProtected(upload),
 		deleteOnRead: upload.deleteOnRead,

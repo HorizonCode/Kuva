@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { rm } from 'node:fs/promises';
+import { createServer, type AddressInfo, type Socket } from 'node:net';
 import type {
 	CaptchaChallenge,
 	CaptchaProof,
@@ -520,6 +521,138 @@ describe('uploads', () => {
 	}, 15_000);
 });
 
+describe('virus scanning', () => {
+	const originalClamav = {
+		enabled: config.clamavEnabled,
+		host: config.clamavHost,
+		port: config.clamavPort,
+	};
+	let clamav: ReturnType<typeof createServer>;
+	let clamavPort = 0;
+	let reply = 'stream: OK\0';
+
+	beforeAll(async () => {
+		clamav = createServer((socket: Socket) => {
+			let received = Buffer.alloc(0);
+			socket.on('data', (chunk) => {
+				const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+				received = Buffer.concat([received, bytes]);
+				if (received.length < 10 || received.subarray(0, 10).toString('utf8') !== 'zINSTREAM\0') {
+					return;
+				}
+				let offset = 10;
+				while (received.length >= offset + 4) {
+					const length = received.readUInt32BE(offset);
+					offset += 4;
+					if (length === 0) {
+						socket.end(reply);
+						return;
+					}
+					if (received.length < offset + length) return;
+					offset += length;
+				}
+			});
+		});
+		await new Promise<void>((resolve) => clamav.listen(0, '127.0.0.1', resolve));
+		clamavPort = (clamav.address() as AddressInfo).port;
+	});
+
+	beforeEach(() => {
+		config.clamavHost = '127.0.0.1';
+		config.clamavPort = clamavPort;
+	});
+
+	afterEach(() => {
+		config.clamavEnabled = originalClamav.enabled;
+		config.clamavHost = originalClamav.host;
+		config.clamavPort = originalClamav.port;
+		reply = 'stream: OK\0';
+	});
+
+	afterAll(async () => {
+		await new Promise<void>((resolve) => clamav.close(() => resolve()));
+	});
+
+	async function uploadPng(username: string): Promise<UploadResponse> {
+		const user = await createUser(username);
+		const response = await upload(user.secret, {
+			buffer: await pngFixture(),
+			name: `${username}.png`,
+			type: 'image/png',
+		});
+		expect(response.status).toBe(201);
+		return (await response.json()) as UploadResponse;
+	}
+
+	async function imagePage(shortId: string): Promise<string> {
+		const response = await fetch(`${baseUrl}/i/${shortId}`, {
+			headers: { accept: 'text/html' },
+		});
+		expect(response.status).toBe(200);
+		return response.text();
+	}
+
+	test('records an unscanned upload and shows the could-not-check notice', async () => {
+		config.clamavEnabled = false;
+		const body = await uploadPng('scan-unscanned');
+		expect(body.upload.scanStatus).toBe('unscanned');
+
+		const share = await fetch(`${baseUrl}/api/shares/${body.upload.shortId}`);
+		expect(share.status).toBe(200);
+		expect(((await share.json()) as PublicShareDTO).scanStatus).toBe('unscanned');
+
+		expect(await imagePage(body.upload.shortId)).toContain(
+			'could not be checked for malicious content',
+		);
+	}, 15_000);
+
+	test('records a clean upload and shows the scanned notice', async () => {
+		config.clamavEnabled = true;
+		reply = 'stream: OK\0';
+		const body = await uploadPng('scan-clean');
+		expect(body.upload.scanStatus).toBe('clean');
+
+		const share = await fetch(`${baseUrl}/api/shares/${body.upload.shortId}`);
+		expect(share.status).toBe(200);
+		expect(((await share.json()) as PublicShareDTO).scanStatus).toBe('clean');
+
+		expect(await imagePage(body.upload.shortId)).toContain('Scanned for malicious content');
+	}, 15_000);
+
+	test('quarantines an infected upload and keeps it off public links', async () => {
+		config.clamavEnabled = true;
+		reply = 'stream: Eicar-Test-Signature FOUND\0';
+		const user = await createUser('scan-infected');
+		const response = await upload(user.secret, {
+			buffer: await pngFixture(),
+			name: 'infected.png',
+			type: 'image/png',
+		});
+		expect(response.status).toBe(422);
+		expect(await response.text()).toContain('blocked by the virus scanner');
+
+		const [row] = await db
+			.select()
+			.from(uploads)
+			.where(eq(uploads.originalName, 'infected.png'))
+			.limit(1);
+		if (!row) throw new Error('Quarantined upload row was not created');
+		expect(row.status).toBe('quarantined');
+		expect(row.scanStatus).toBe('infected');
+		expect(Number(row.sizeBytes)).toBe(0);
+
+		const [storedUser] = await db
+			.select({ storageUsedBytes: users.storageUsedBytes })
+			.from(users)
+			.where(eq(users.id, user.id))
+			.limit(1);
+		expect(Number(storedUser?.storageUsedBytes)).toBe(0);
+
+		const share = await fetch(`${baseUrl}/api/shares/${row.shortId}`);
+		expect(share.status).toBe(404);
+	}, 15_000);
+});
+
 describe('account security', () => {
 	test('changes the password, revokes other sessions, and keeps the current one', async () => {
 		const user = await createUser('password-change');
@@ -850,7 +983,7 @@ describe('sharex destinations', () => {
 		const previewHtml = await preview.text();
 		expect(previewHtml).toContain('<meta property="og:title" content="notes.txt">');
 		expect(previewHtml).toContain(
-			`<meta property="og:image" content="${baseUrl}/og-card.png?kind=file">`,
+			`<meta property="og:image" content="${baseUrl}/og-card.png?kind=file&amp;v=unbounded">`,
 		);
 		expect(previewHtml).toContain('<meta property="og:image:width" content="1200">');
 		expect(previewHtml).toContain(`<link rel="canonical" href="${body.upload.url}">`);
@@ -925,7 +1058,9 @@ describe('sharex destinations', () => {
 		expect(html).toContain('&lt;script&gt;');
 		expect(html).not.toContain('<script>alert');
 		expect(html).toContain('<meta property="og:title" content="first line">');
-		expect(html).toContain(`<meta property="og:image" content="${baseUrl}/og-card.png?kind=text">`);
+		expect(html).toContain(
+			`<meta property="og:image" content="${baseUrl}/og-card.png?kind=text&amp;v=unbounded">`,
+		);
 		expect(html).toContain(`<link rel="canonical" href="${body.upload.url}">`);
 		expect(html).toContain('<body class="preview-page">');
 		expect(html).toContain('data-paste-viewer');
@@ -959,7 +1094,9 @@ describe('sharex destinations', () => {
 		expect(page.status).toBe(200);
 		const html = await page.text();
 		expect(html).toContain('<meta property="og:title" content="Shared link to example.com">');
-		expect(html).toContain(`<meta property="og:image" content="${baseUrl}/og-card.png?kind=link">`);
+		expect(html).toContain(
+			`<meta property="og:image" content="${baseUrl}/og-card.png?kind=link&amp;v=unbounded">`,
+		);
 		expect(html).toContain(`<link rel="canonical" href="${body.upload.url}">`);
 		expect(html).toContain(target);
 
@@ -1579,7 +1716,7 @@ describe('protected shares', () => {
 		expect(html).toContain('Protected image');
 		expect(html).toContain('<meta property="og:title" content="Protected image">');
 		expect(html).toContain(
-			`<meta property="og:image" content="${baseUrl}/og-card.png?kind=image">`,
+			`<meta property="og:image" content="${baseUrl}/og-card.png?kind=image&amp;v=unbounded">`,
 		);
 		expect(html).not.toContain('secret.png');
 		expect(html).toContain(`/api/shares/${body.upload.shortId}/unlock`);
@@ -1627,7 +1764,9 @@ describe('protected shares', () => {
 		const html = await page.text();
 		expect(html).toContain('Protected file');
 		expect(html).toContain('<meta property="og:title" content="Protected file">');
-		expect(html).toContain(`<meta property="og:image" content="${baseUrl}/og-card.png?kind=file">`);
+		expect(html).toContain(
+			`<meta property="og:image" content="${baseUrl}/og-card.png?kind=file&amp;v=unbounded">`,
+		);
 		expect(html).not.toContain('secret-notes.txt');
 
 		const missingPassword = await fetch(body.upload.rawUrl);
@@ -1681,7 +1820,7 @@ describe('protected shares', () => {
 		const previewHtml = await preview.text();
 		expect(previewHtml).toContain('<meta property="og:title" content="One-time image">');
 		expect(previewHtml).toContain(
-			`<meta property="og:image" content="${baseUrl}/og-card.png?kind=image">`,
+			`<meta property="og:image" content="${baseUrl}/og-card.png?kind=image&amp;v=unbounded">`,
 		);
 		expect(previewHtml).not.toContain('once.png');
 
@@ -1715,7 +1854,7 @@ describe('protected shares', () => {
 		const previewHtml = await preview.text();
 		expect(previewHtml).toContain('<meta property="og:title" content="One-time file">');
 		expect(previewHtml).toContain(
-			`<meta property="og:image" content="${baseUrl}/og-card.png?kind=file">`,
+			`<meta property="og:image" content="${baseUrl}/og-card.png?kind=file&amp;v=unbounded">`,
 		);
 		expect(previewHtml).not.toContain('once.txt');
 
@@ -1747,7 +1886,9 @@ describe('protected shares', () => {
 		const html = await page.text();
 		expect(html).toContain('Protected paste');
 		expect(html).toContain('<meta property="og:title" content="Protected paste">');
-		expect(html).toContain(`<meta property="og:image" content="${baseUrl}/og-card.png?kind=text">`);
+		expect(html).toContain(
+			`<meta property="og:image" content="${baseUrl}/og-card.png?kind=text&amp;v=unbounded">`,
+		);
 		expect(html).not.toContain('top secret paste');
 
 		const [row] = await db.select().from(uploads);
@@ -1791,7 +1932,7 @@ describe('protected shares', () => {
 		const previewHtml = await preview.text();
 		expect(previewHtml).toContain('<meta property="og:title" content="One-time paste">');
 		expect(previewHtml).toContain(
-			`<meta property="og:image" content="${baseUrl}/og-card.png?kind=text">`,
+			`<meta property="og:image" content="${baseUrl}/og-card.png?kind=text&amp;v=unbounded">`,
 		);
 		expect(previewHtml).not.toContain('burn after reading');
 
@@ -1829,7 +1970,9 @@ describe('protected shares', () => {
 		const html = await page.text();
 		expect(html).toContain('Protected link');
 		expect(html).toContain('<meta property="og:title" content="Protected link">');
-		expect(html).toContain(`<meta property="og:image" content="${baseUrl}/og-card.png?kind=link">`);
+		expect(html).toContain(
+			`<meta property="og:image" content="${baseUrl}/og-card.png?kind=link&amp;v=unbounded">`,
+		);
 		expect(html).not.toContain(target);
 
 		const [row] = await db.select().from(uploads);
@@ -1875,7 +2018,7 @@ describe('protected shares', () => {
 		const previewHtml = await previewPage.text();
 		expect(previewHtml).toContain('<meta property="og:title" content="One-time link">');
 		expect(previewHtml).toContain(
-			`<meta property="og:image" content="${baseUrl}/og-card.png?kind=link">`,
+			`<meta property="og:image" content="${baseUrl}/og-card.png?kind=link&amp;v=unbounded">`,
 		);
 		expect(previewHtml).not.toContain(target);
 

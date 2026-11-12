@@ -7,6 +7,7 @@ import type {
 	UploadKind,
 } from '@kuva/shared';
 import { apiErrorMessage, getApi } from '../api';
+import { toasts } from '../toasts.svelte';
 import type { RealtimeClient } from './client.svelte';
 
 class AdminStore {
@@ -62,6 +63,13 @@ class AdminStore {
 						break;
 					case 'system.smart':
 						if (this.system) this.system = { ...this.system, smart: event.payload.smart };
+						break;
+					case 'upload.quarantined':
+						toasts.error(
+							'Upload quarantined',
+							`${event.payload.username}: ${event.payload.upload.name} · ${event.payload.reason}`,
+						);
+						if (this.activityLoaded) void this.loadActivity(true);
 						break;
 					default:
 						break;

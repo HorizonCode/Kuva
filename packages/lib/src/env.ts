@@ -37,6 +37,10 @@ export interface AppConfig {
 	cookieSecure: boolean;
 	expiredCleanupIntervalMs: number;
 	expiredCleanupBatchSize: number;
+	clamavEnabled: boolean;
+	clamavHost: string;
+	clamavPort: number;
+	clamavTimeoutMs: number;
 }
 
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -150,6 +154,13 @@ export function loadConfig(): AppConfig {
 		throw new Error('EXPIRED_CLEANUP_BATCH_SIZE must be between 1 and 1000.');
 	}
 
+	const clamavPort = integer('CLAMAV_PORT', 3310);
+	if (clamavPort < 1 || clamavPort > 65_535) {
+		throw new Error('CLAMAV_PORT must be a TCP port between 1 and 65535.');
+	}
+	const clamavTimeoutMs = integer('CLAMAV_TIMEOUT_MS', 30_000);
+	if (clamavTimeoutMs < 1_000) throw new Error('CLAMAV_TIMEOUT_MS must be at least 1000.');
+
 	return {
 		nodeEnv,
 		isProduction,
@@ -180,6 +191,10 @@ export function loadConfig(): AppConfig {
 		cookieSecure: envBaseUrl.startsWith('https://'),
 		expiredCleanupIntervalMs,
 		expiredCleanupBatchSize,
+		clamavEnabled: bool('CLAMAV_ENABLED', false),
+		clamavHost: process.env.CLAMAV_HOST?.trim() || '127.0.0.1',
+		clamavPort,
+		clamavTimeoutMs,
 	};
 }
 

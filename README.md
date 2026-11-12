@@ -20,7 +20,7 @@
 
 Kuva turns an upload into a share link. Send an image, a file, a text paste or a URL from ShareX, XerahS, the browser or the API. Kuva stores it on your machine and gives you a link you can share. Accounts, quotas, API keys, invitations and instance branding live in the admin panel. Any upload can be password-protected, made one-time, or given an expiry.
 
-The stack is a single Docker Compose deployment: Caddy, SvelteKit, Elysia, PostgreSQL, DragonflyDB and a cleanup worker. There is no hosted service, third-party captcha, analytics or external storage in the default setup.
+The stack is a single Docker Compose deployment: Caddy, SvelteKit, Elysia, PostgreSQL, DragonflyDB, ClamAV and a cleanup worker. There is no hosted service, third-party captcha, analytics or external storage in the default setup.
 
 ## What it does
 
@@ -29,6 +29,7 @@ The stack is a single Docker Compose deployment: Caddy, SvelteKit, Elysia, Postg
 - **Share controls:** AES-256-GCM password protection, one-time reads, scheduled expiry, lifetime download caps, preview-free download/redirect links, and post-upload link/password management.
 - **View counts:** public page views are counted for images, files, pastes and links.
 - **Accounts and roles:** invitation-only registration, per-user galleries and quotas, hashed API keys and admin user management.
+- **Virus scanning:** images and files are scanned by the bundled ClamAV container by default, with freshclam updating signatures automatically; flagged uploads are quarantined, and public pages show the scan result.
 - **Live updates:** authenticated WebSockets keep galleries, quotas and admin views in sync.
 - **One origin:** Caddy serves the app, API, public links and WebSockets on one port.
 - **Local-first:** PostgreSQL, DragonflyDB and uploads stay on the host.

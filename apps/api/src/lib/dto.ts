@@ -110,6 +110,7 @@ export function toUploadDTO(row: UploadRow, baseUrl: string): UploadDTO {
 		maxDownloads: row.maxDownloads,
 		tags: row.tags ?? [],
 		status: row.status,
+		scanStatus: row.scanStatus,
 		source: row.source,
 		passwordProtected,
 		deleteOnRead: row.deleteOnRead,
