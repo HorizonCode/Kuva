@@ -1303,6 +1303,169 @@ async function waitForPostgres(settings) {
 	);
 }
 
+function containerField(row, ...keys) {
+	for (const key of keys) {
+		if (row && row[key] !== undefined && row[key] !== null) return row[key];
+	}
+	return undefined;
+}
+
+function composeContainerRows(settings) {
+	const result = spawnSync('docker', ['compose', 'ps', '-a', '--format', 'json'], {
+		cwd: settings.installDir,
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'pipe'],
+	});
+	if (result.status !== 0) return null;
+
+	const output = (result.stdout ?? '').trim();
+	if (!output) return [];
+
+	try {
+		const parsed = JSON.parse(output);
+		if (Array.isArray(parsed)) return parsed;
+		if (parsed && typeof parsed === 'object') return [parsed];
+	} catch {
+		// Older Compose versions emit one JSON object per line.
+	}
+
+	const rows = [];
+	for (const line of output.split(/\r?\n/)) {
+		if (!line.trim()) continue;
+		try {
+			const parsed = JSON.parse(line);
+			if (parsed && typeof parsed === 'object') rows.push(parsed);
+		} catch {
+			// Ignore malformed lines and report the rows that could be parsed.
+		}
+	}
+	return rows;
+}
+
+function composeServiceNames(settings) {
+	return commandOutput('docker', ['compose', 'config', '--services'], settings.installDir)
+		.split(/\r?\n/)
+		.map((service) => service.trim())
+		.filter(Boolean);
+}
+
+function isOneOffContainer(row) {
+	const labels = String(containerField(row, 'Labels', 'labels') ?? '');
+	return /(?:^|,)com\.docker\.compose\.oneoff=True(?:,|$)/i.test(labels);
+}
+
+function containerProblem(row) {
+	const state = String(containerField(row, 'State', 'state') ?? '').toLowerCase();
+	const health = String(containerField(row, 'Health', 'health') ?? '').toLowerCase();
+	const exitCode = Number(containerField(row, 'ExitCode', 'exitCode'));
+
+	if (state === 'running') {
+		if (health === 'starting') return 'health check still starting';
+		if (health === 'unhealthy') return 'unhealthy';
+		if (health && health !== 'healthy') return `health check ${health}`;
+		return null;
+	}
+	if (state === 'restarting') return 'restarting';
+	if (state === 'exited' || state === 'dead') {
+		return Number.isFinite(exitCode) && exitCode !== 0 ? `exited with code ${exitCode}` : 'exited';
+	}
+	if (!state) return 'container not created';
+	return state;
+}
+
+function containerStatus(row) {
+	const state = String(containerField(row, 'State', 'state') ?? 'unknown');
+	const health = String(containerField(row, 'Health', 'health') ?? '');
+	const exitCode = Number(containerField(row, 'ExitCode', 'exitCode'));
+	const parts = [state];
+	if (health) parts.push(health);
+	if (state !== 'running' && Number.isFinite(exitCode)) parts.push(`exit ${exitCode}`);
+	return parts.join(' · ');
+}
+
+function inspectComposeServices(settings, { checkMissing = true } = {}) {
+	const rows = composeContainerRows(settings);
+	if (rows === null) {
+		return { available: false, rows: [], failed: [], missing: [] };
+	}
+
+	const current = rows.filter((row) => !isOneOffContainer(row));
+	const failed = current.filter((row) => containerProblem(row));
+	const present = new Set(
+		current
+			.map((row) => String(containerField(row, 'Service', 'service') ?? '').trim())
+			.filter(Boolean),
+	);
+	const missing = checkMissing
+		? composeServiceNames(settings).filter((service) => !present.has(service))
+		: [];
+	return { available: true, rows: current, failed, missing };
+}
+
+/** Health "starting" is normal during boot; only stop waiting on terminal states. */
+function terminalContainerProblem(row) {
+	const state = String(containerField(row, 'State', 'state') ?? '').toLowerCase();
+	const health = String(containerField(row, 'Health', 'health') ?? '').toLowerCase();
+	return state === 'exited' || state === 'dead' || state === 'restarting' || health === 'unhealthy';
+}
+
+async function reportContainerFailure(settings, message, fallbackService = null) {
+	warn(message);
+	if (!commandExists('docker')) return;
+
+	const state = inspectComposeServices(settings);
+	if (!state.available) {
+		warn('Could not read container status.');
+	} else if (!state.rows.length && !state.missing.length) {
+		warn('No Kuva containers were found.');
+	} else {
+		info('Container status:');
+		for (const row of state.rows) {
+			const service = String(containerField(row, 'Service', 'service') ?? 'unknown');
+			const name = String(containerField(row, 'Name', 'Names', 'name') ?? service);
+			const problem = containerProblem(row);
+			const marker = problem ? paint('red', '✖') : paint('green', '✔');
+			console.log(`    ${marker} ${service.padEnd(10)} ${name.padEnd(22)} ${containerStatus(row)}`);
+		}
+		for (const service of state.missing) {
+			console.log(
+				`    ${paint('red', '✖')} ${service.padEnd(10)} ${paint('dim', '<not created>')} — no container`,
+			);
+		}
+
+		const failedServices = [
+			...new Set([
+				...state.failed.map((row) =>
+					String(containerField(row, 'Service', 'service') ?? 'unknown'),
+				),
+				...state.missing,
+			]),
+		];
+		if (failedServices.length) {
+			error(
+				`Failed ${failedServices.length === 1 ? 'service' : 'services'}: ${failedServices.join(', ')}.`,
+			);
+		} else if (fallbackService) {
+			error(
+				`No container reports a failed state, but the health endpoint did not respond. Check the ${fallbackService} service first.`,
+			);
+		} else {
+			warn('No container is reporting a failed state.');
+		}
+	}
+
+	blank();
+	info('Recent container logs:');
+	try {
+		await runCommand('docker', ['compose', 'logs', '--tail=80'], {
+			cwd: settings.installDir,
+			label: 'Container logs',
+		});
+	} catch {
+		warn('Could not read container logs.');
+	}
+}
+
 async function prepareExistingDatabase(settings) {
 	if (!settings.existingDatabaseVolume) return;
 	currentStep = 'Preparing the existing database';
@@ -1421,6 +1584,7 @@ async function startServices(settings, stepNumber = 9, totalSteps = TOTAL_STEPS)
 			label: 'Starting services',
 		});
 	} catch {
+		await reportContainerFailure(settings, 'Startup failed; inspecting the containers.');
 		throw new InstallError(
 			'Docker Compose could not start Kuva.',
 			`Run: cd ${shellQuote(settings.installDir)} && docker compose logs`,
@@ -1429,18 +1593,28 @@ async function startServices(settings, stepNumber = 9, totalSteps = TOTAL_STEPS)
 	success('Containers started.');
 }
 
-async function waitForHealth(localUrl, timeoutSeconds) {
+async function waitForHealth(localUrl, timeoutSeconds, settings = null) {
 	const bar = spinner('Waiting for the API health endpoint');
 	const deadline = Date.now() + timeoutSeconds * 1000;
+	let nextContainerCheck = 0;
 
 	while (Date.now() < deadline) {
+		if (settings && Date.now() >= nextContainerCheck) {
+			nextContainerCheck = Date.now() + 5_000;
+			const state = inspectComposeServices(settings, { checkMissing: false });
+			if (state.available && state.failed.some((row) => terminalContainerProblem(row))) {
+				bar.stop();
+				return { healthy: false, failedEarly: true };
+			}
+		}
+
 		try {
 			const response = await fetch(`${localUrl}/api/health`, {
 				signal: AbortSignal.timeout(2_000),
 			});
 			if (response.ok) {
 				bar.stop();
-				return true;
+				return { healthy: true, failedEarly: false };
 			}
 		} catch {
 			// Keep polling until the configured timeout.
@@ -1449,7 +1623,7 @@ async function waitForHealth(localUrl, timeoutSeconds) {
 	}
 
 	bar.stop();
-	return false;
+	return { healthy: false, failedEarly: false };
 }
 
 async function checkEndpoint(localUrl, endpoint, label) {
@@ -1472,25 +1646,15 @@ async function verifyInstallation(settings, stepNumber = 10, totalSteps = TOTAL_
 	const localUrl = `http://127.0.0.1:${settings.port}`;
 	info(`Waiting up to ${settings.timeout}s for the API health endpoint...`);
 
-	if (!(await waitForHealth(localUrl, settings.timeout))) {
-		warn(`Kuva did not become healthy within ${settings.timeout}s.`);
+	const health = await waitForHealth(localUrl, settings.timeout, settings);
+	if (!health.healthy) {
+		const message = health.failedEarly
+			? 'A container stopped while Kuva was starting.'
+			: `Kuva did not become healthy within ${settings.timeout}s.`;
 		if (commandExists('docker')) {
-			try {
-				await runCommand('docker', ['compose', 'ps'], {
-					cwd: settings.installDir,
-					label: 'Container status',
-				});
-			} catch {
-				// Status output is best effort.
-			}
-			try {
-				await runCommand('docker', ['compose', 'logs', '--tail=60', 'api', 'web', 'caddy'], {
-					cwd: settings.installDir,
-					label: 'Container logs',
-				});
-			} catch {
-				// Logs are best effort.
-			}
+			await reportContainerFailure(settings, message, health.failedEarly ? null : 'api');
+		} else {
+			warn(message);
 		}
 		throw new InstallError(
 			'The installation did not become healthy.',
