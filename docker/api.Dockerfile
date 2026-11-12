@@ -24,6 +24,7 @@ COPY --from=build --chown=bun:bun /app/apps/api ./apps/api
 COPY --from=build --chown=bun:bun /app/packages/captcha ./packages/captcha
 COPY --from=build --chown=bun:bun /app/packages/lib ./packages/lib
 COPY --from=build --chown=bun:bun /app/packages/postgres ./packages/postgres
+COPY --from=build --chown=bun:bun /app/packages/realtime ./packages/realtime
 COPY --from=build --chown=bun:bun /app/packages/redis ./packages/redis
 COPY --from=build --chown=bun:bun /app/packages/shared ./packages/shared
 
