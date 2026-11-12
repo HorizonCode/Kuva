@@ -14,6 +14,7 @@ import {
 } from '../services/instance';
 import { importFontsource, previewFontsource, searchFontsource } from '../services/fontsource';
 import { recordAudit } from '../services/audit';
+import { clearShareAnalytics } from '../services/analytics';
 
 const FONT_VERSION_RE = new RegExp(INSTANCE_FONT_VERSION_PATTERN);
 
@@ -125,6 +126,7 @@ export function createInstanceRoutes() {
 				);
 				// Apply after saving so validation failures cannot change the live origin.
 				if (saved.publicUrl || current.publicUrl) applyPublicUrl(saved.publicUrl);
+				if (current.analyticsEnabled && !saved.analyticsEnabled) await clearShareAnalytics();
 				await recordAudit({
 					actor,
 					action: 'instance.updated',

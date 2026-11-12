@@ -229,6 +229,12 @@ CLAMAV_HOST=127.0.0.1
 bun run dev
 ```
 
+### Share analytics
+
+Share owners see lifetime views, downloads, unique visitors, last access and the last referrer hostname in **Manage share**. Visitors are counted with a salted HMAC fingerprint of the request address and user agent; raw IP addresses and full referrer URLs are never stored. Analytics are on by default and can be turned off in **Admin → Instance → Privacy**. Turning them off also deletes the visitor-level analytics already collected.
+
+Behind another reverse proxy, forward the real client address so unique visitors and rate limits see distinct clients. The bundled Compose web service already reads `X-Forwarded-For` with `ADDRESS_HEADER=X-Forwarded-For` and `XFF_DEPTH=1`; set the equivalent in your own deployment, counting only trusted proxies in `XFF_DEPTH`.
+
 At startup the API logs a SMART preflight result. It checks whether `smartctl` is available (with `diskutil` as the macOS fallback) and whether the uploads block device is a readable block device. A failed check is logged as a warning and does not prevent the API from starting; scheduled SMART checks report `unavailable` until the host is configured.
 
 For Docker, the API image includes `smartmontools`, but the uploads block device must be exposed to the container and readable by its `bun` user. Add a local `docker-compose.override.yml`:

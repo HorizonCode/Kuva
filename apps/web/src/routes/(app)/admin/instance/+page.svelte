@@ -19,6 +19,7 @@
 	} from '$lib/components/ui/card';
 	import { Separator } from '$lib/components/ui/separator';
 	import { Skeleton } from '$lib/components/ui/skeleton';
+	import { Switch } from '$lib/components/ui/switch';
 	import { Tabs, TabsContent, TabsList, TabsTrigger } from '$lib/components/ui/tabs';
 	import InstanceAppearanceFields from '$lib/components/InstanceAppearanceFields.svelte';
 	import InstanceCopyFields from '$lib/components/InstanceCopyFields.svelte';
@@ -49,6 +50,11 @@
 			id: 'network',
 			label: 'Network',
 			hint: 'The public origin used in links, Open Graph tags, CORS and WebSockets.',
+		},
+		{
+			id: 'privacy',
+			label: 'Privacy',
+			hint: 'Choose whether share owners can see delivery analytics.',
 		},
 	];
 
@@ -208,6 +214,24 @@
 
 								<TabsContent value="network">
 									<InstanceNetworkFields {settings} />
+								</TabsContent>
+
+								<TabsContent value="privacy">
+									<div class="flex items-start justify-between gap-5">
+										<div class="min-w-0">
+											<p class="text-[12px] font-medium">Share analytics</p>
+											<p class="text-overlay1 mt-1 text-[10.5px] leading-5">
+												Show owners views, downloads, unique visitors, last access and referrer
+												hostnames on each share. Visitor identities are salted hashes; raw IP
+												addresses are never stored. Turning this off deletes collected visitor
+												analytics.
+											</p>
+										</div>
+										<Switch
+											bind:checked={settings.analyticsEnabled}
+											aria-label="Enable share analytics"
+										/>
+									</div>
 								</TabsContent>
 							</CardContent>
 

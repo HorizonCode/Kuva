@@ -40,9 +40,23 @@ function unlockCookie(value: string) {
 	};
 }
 
-export const load: PageServerLoad = async ({ params, request, fetch, setHeaders, url }) => {
+export const load: PageServerLoad = async ({
+	params,
+	request,
+	fetch,
+	setHeaders,
+	url,
+	getClientAddress,
+}) => {
 	const kind = expectedKind(params.type);
 	if (!kind) error(404, 'Share not found');
+
+	let clientAddress = '';
+	try {
+		clientAddress = getClientAddress();
+	} catch {
+		// Some adapters do not expose a client address.
+	}
 
 	const shareUrl = new URL(
 		`${internalApiBaseUrl()}/api/shares/${encodeURIComponent(params.shortId)}`,
@@ -56,6 +70,8 @@ export const load: PageServerLoad = async ({ params, request, fetch, setHeaders,
 				accept: 'application/json',
 				cookie: request.headers.get('cookie') ?? '',
 				'user-agent': request.headers.get('user-agent') ?? '',
+				referer: request.headers.get('referer') ?? '',
+				...(clientAddress ? { 'x-forwarded-for': clientAddress } : {}),
 			},
 		});
 	} catch {

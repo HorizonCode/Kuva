@@ -107,6 +107,7 @@ export function normalizeInstanceSettings(
 		customFont: input?.customFont ?? DEFAULT_INSTANCE_SETTINGS.customFont,
 		monoFont: input?.monoFont ?? DEFAULT_INSTANCE_SETTINGS.monoFont,
 		customMonoFont: input?.customMonoFont ?? DEFAULT_INSTANCE_SETTINGS.customMonoFont,
+		analyticsEnabled: input?.analyticsEnabled ?? DEFAULT_INSTANCE_SETTINGS.analyticsEnabled,
 	};
 
 	const name = trimmed(merged.name, DEFAULT_INSTANCE_SETTINGS.name, 'Instance name', 64);
@@ -201,6 +202,7 @@ function toDTO(row: InstanceSettingsRow): InstanceSettingsDTO {
 		customFont: row.customFont ?? null,
 		monoFont: row.monoFont as InstanceSettingsDTO['monoFont'],
 		customMonoFont: row.customMonoFont ?? null,
+		analyticsEnabled: row.analyticsEnabled,
 	};
 }
 

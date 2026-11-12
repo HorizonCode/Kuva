@@ -41,6 +41,7 @@ import {
 	trashUploadsForActor,
 	updateUpload,
 } from '../services/uploads';
+import { getShareAnalytics } from '../services/analytics';
 import {
 	abortResumableUpload,
 	appendResumableChunk,
@@ -462,6 +463,22 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 			{
 				kuvaUploadAuth: true,
 				detail: { tags: ['Uploads'], summary: 'Get an upload' },
+				params: t.Object({ id: t.String() }),
+			},
+		)
+		.get(
+			'/api/uploads/:id/analytics',
+			async ({ user, params, apiKeyScopes, set }) => {
+				requireScope(apiKeyScopes, 'read');
+				const row = await findUploadById(params.id);
+				if (!row) throw notFound('Upload not found.');
+				if (user.role !== 'admin' && row.userId !== user.id) throw forbidden();
+				set.headers['cache-control'] = 'private, no-store';
+				return getShareAnalytics(row.id);
+			},
+			{
+				kuvaUploadAuth: true,
+				detail: { tags: ['Uploads'], summary: 'Get delivery analytics for a share' },
 				params: t.Object({ id: t.String() }),
 			},
 		)

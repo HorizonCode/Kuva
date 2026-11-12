@@ -182,6 +182,20 @@ export const UploadDTOSchema = Type.Object({
 });
 export type UploadDTO = Static<typeof UploadDTOSchema>;
 
+/** Owner-facing delivery metrics for one share. Visitor identity is never exposed. */
+export const UploadAnalyticsSchema = Type.Object({
+	id: Type.String(),
+	views: Type.Number(),
+	downloads: Type.Number(),
+	uniqueVisitors: Type.Number(),
+	lastAccessedAt: Type.Union([Type.String(), Type.Null()]),
+	lastReferrer: Type.Union([Type.String(), Type.Null()]),
+	expiresAt: Type.Union([Type.String(), Type.Null()]),
+	expired: Type.Boolean(),
+	trackingEnabled: Type.Boolean(),
+});
+export type UploadAnalyticsDTO = Static<typeof UploadAnalyticsSchema>;
+
 export const ArchiveFormatSchema = Type.Union([
 	Type.Literal('zip'),
 	Type.Literal('rar'),
@@ -480,6 +494,8 @@ export const InstanceSettingsSchema = Type.Object({
 	customFont: Type.Union([InstanceCustomFontSchema, Type.Null()]),
 	monoFont: InstanceMonoFontSchema,
 	customMonoFont: Type.Union([InstanceCustomFontSchema, Type.Null()]),
+	/** Store hashed unique-visitor counts, last access and referrer hosts on shares. */
+	analyticsEnabled: Type.Boolean(),
 });
 export type InstanceSettingsDTO = Static<typeof InstanceSettingsSchema>;
 
@@ -505,6 +521,7 @@ export const DEFAULT_INSTANCE_SETTINGS: InstanceSettingsDTO = {
 	customFont: null,
 	monoFont: 'mono',
 	customMonoFont: null,
+	analyticsEnabled: true,
 };
 
 export const SyncResponseSchema = Type.Object({

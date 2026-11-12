@@ -29,6 +29,7 @@ import {
 } from '../lib/share-crypto';
 import type { RealtimeHub } from '@kuva/realtime';
 import { claimDownload, consumeUploadOnce, findPublicUploadByShortId } from '../services/uploads';
+import { recordShareAccess } from '../services/analytics';
 import {
 	archiveFormat,
 	inspectArchive,
@@ -1491,6 +1492,22 @@ function rawPasswordError(message: string, status = 401, retryAfterSeconds?: num
 	});
 }
 
+/** Best-effort metrics: a recording failure must never break share delivery. */
+async function trackShareAccess(upload: UploadRow, request: Request): Promise<void> {
+	if (upload.status !== 'ready') return;
+	const userAgent = request.headers.get('user-agent');
+	if (userAgent && SOCIAL_CRAWLER_RE.test(userAgent)) return;
+	try {
+		await recordShareAccess(upload, {
+			ip: getClientIp(request),
+			userAgent,
+			referrer: request.headers.get('referer'),
+		});
+	} catch (error) {
+		console.error('[kuva] failed to record share analytics', error);
+	}
+}
+
 async function resolveRawPasswordKey(
 	upload: UploadRow,
 	request: Request,
@@ -1704,6 +1721,7 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				if (!upload || upload.status === 'failed') {
 					return jsonResponse({ error: 'Not found' }, 404);
 				}
+				await trackShareAccess(upload, request);
 
 				const key = readUnlockKey(request, upload.shortId, upload.passwordSalt);
 				if (isProtected(upload) && !key) {
@@ -1912,12 +1930,10 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				if (!validShortId(params.shortId)) return new Response('Not found', { status: 404 });
 				const upload = await findPublicUploadByShortId(params.shortId);
 				if (!upload || upload.kind !== 'image') return new Response('Not found', { status: 404 });
-				return imageResponse(
-					upload,
-					readUnlockKey(request, upload.shortId, upload.passwordSalt),
-					deps,
-					new URL(request.url).searchParams.get('download') === '1',
-				);
+				const key = readUnlockKey(request, upload.shortId, upload.passwordSalt);
+				const download = new URL(request.url).searchParams.get('download') === '1';
+				if (download && (!isProtected(upload) || key)) await trackShareAccess(upload, request);
+				return imageResponse(upload, key, deps, download);
 			},
 			{
 				params: t.Object({ shortId: t.String() }),
@@ -2006,6 +2022,7 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				if (!upload || upload.kind !== 'file') return new Response('Not found', { status: 404 });
 				const access = await resolveRawPasswordKey(upload, request, deps);
 				if ('error' in access) return access.error;
+				await trackShareAccess(upload, request);
 				return fileResponse(upload, access.key, deps, request);
 			},
 			{
@@ -2048,6 +2065,7 @@ export function createImageRoutes(deps: ImageRouteDeps) {
 				if (!upload || upload.kind !== 'text') return new Response('Not found', { status: 404 });
 				const key = readUnlockKey(request, upload.shortId, upload.passwordSalt);
 				if (isProtected(upload) && !key) return new Response('Password required', { status: 401 });
+				await trackShareAccess(upload, request);
 				const downloadName =
 					new URL(request.url).searchParams.get('download') === '1'
 						? upload.originalName

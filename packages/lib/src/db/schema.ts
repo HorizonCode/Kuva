@@ -88,7 +88,10 @@ export const passkeys = pgTable(
 		credentialId: text('credential_id').notNull(),
 		publicKey: text('public_key').notNull(),
 		counter: bigint('counter', { mode: 'number' }).notNull().default(0),
-		transports: text('transports').array().notNull().default(sql`'{}'::text[]`),
+		transports: text('transports')
+			.array()
+			.notNull()
+			.default(sql`'{}'::text[]`),
 		deviceType: varchar('device_type', { length: 32 }).notNull().default('singleDevice'),
 		backedUp: boolean('backed_up').notNull().default(false),
 		name: varchar('name', { length: 64 }).notNull().default('Passkey'),
@@ -227,8 +230,13 @@ export const uploads = pgTable(
 		targetUrl: text('target_url'),
 		views: bigint('views', { mode: 'number' }).notNull().default(0),
 		downloads: bigint('downloads', { mode: 'number' }).notNull().default(0),
+		lastAccessedAt: timestamp('last_accessed_at', { withTimezone: true }),
+		lastReferrer: varchar('last_referrer', { length: 255 }),
 		maxDownloads: integer('max_downloads'),
-		tags: text('tags').array().notNull().default(sql`'{}'::text[]`),
+		tags: text('tags')
+			.array()
+			.notNull()
+			.default(sql`'{}'::text[]`),
 		previewDisabled: boolean('preview_disabled').notNull().default(false),
 		shareDisabled: boolean('share_disabled').notNull().default(false),
 		status: uploadStatus('status').notNull().default('processing'),
@@ -319,12 +327,31 @@ export const instanceSettings = pgTable('instance_settings', {
 		.notNull()
 		.default(DEFAULT_INSTANCE_SETTINGS.monoFont),
 	customMonoFont: jsonb('custom_mono_font').$type<InstanceSettingsDTO['customMonoFont']>(),
+	analyticsEnabled: boolean('analytics_enabled').notNull().default(true),
 	logo: text('logo'),
-		trashRetentionDays: integer('trash_retention_days').notNull().default(TRASH_RETENTION_DAYS),
+	trashRetentionDays: integer('trash_retention_days').notNull().default(TRASH_RETENTION_DAYS),
 	// Null falls back to BASE_URL so existing deployments keep working.
 	publicUrl: text('public_url'),
 	updatedAt: updatedAt(),
 });
+
+/** One hashed visitor per share and network fingerprint; raw addresses are never stored. */
+export const uploadVisitors = pgTable(
+	'upload_visitors',
+	{
+		id: id(),
+		uploadId: uuid('upload_id')
+			.notNull()
+			.references(() => uploads.id, { onDelete: 'cascade' }),
+		visitorHash: varchar('visitor_hash', { length: 64 }).notNull(),
+		firstSeenAt: createdAt(),
+		lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
+	},
+	(table) => [
+		uniqueIndex('upload_visitors_upload_visitor_idx').on(table.uploadId, table.visitorHash),
+		index('upload_visitors_upload_idx').on(table.uploadId),
+	],
+);
 
 /** A single-row table for the owner-authored public home page. */
 export const instancePages = pgTable('instance_pages', {
@@ -354,8 +381,13 @@ export const apiKeysRelations = relations(apiKeys, ({ one }) => ({
 	user: one(users, { fields: [apiKeys.userId], references: [users.id] }),
 }));
 
-export const uploadsRelations = relations(uploads, ({ one }) => ({
+export const uploadsRelations = relations(uploads, ({ one, many }) => ({
 	user: one(users, { fields: [uploads.userId], references: [users.id] }),
+	visitors: many(uploadVisitors),
+}));
+
+export const uploadVisitorsRelations = relations(uploadVisitors, ({ one }) => ({
+	upload: one(uploads, { fields: [uploadVisitors.uploadId], references: [uploads.id] }),
 }));
 
 export type UserRow = typeof users.$inferSelect;
@@ -369,6 +401,7 @@ export type ApiKeyRow = typeof apiKeys.$inferSelect;
 export type UploadRow = typeof uploads.$inferSelect;
 export type NewUploadRow = typeof uploads.$inferInsert;
 export type UploadSessionRow = typeof uploadSessions.$inferSelect;
+export type UploadVisitorRow = typeof uploadVisitors.$inferSelect;
 export type InstanceSettingsRow = typeof instanceSettings.$inferSelect;
 export type NewInstanceSettingsRow = typeof instanceSettings.$inferInsert;
 export type InstancePageRow = typeof instancePages.$inferSelect;
