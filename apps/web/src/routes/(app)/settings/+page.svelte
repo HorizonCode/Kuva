@@ -431,10 +431,6 @@
 		return 'Unknown platform';
 	}
 
-	function quotaGb(value: number): string {
-		const gb = value / 1024 ** 3;
-		return Number.isInteger(gb) ? `${gb}` : gb.toFixed(1);
-	}
 </script>
 
 <svelte:head>
@@ -498,7 +494,7 @@
 						<div class="flex flex-wrap items-center gap-2">
 							<h2 class="text-lg font-semibold tracking-[-0.025em]">{auth.user?.username}</h2>
 							<span
-								class="border-mauve/20 bg-mauve/8 text-mauve rounded-full border px-2 py-0.5 text-[9px] font-semibold tracking-wide uppercase"
+								class="border-mauve/20 bg-mauve/8 text-mauve inline-flex items-center justify-center rounded-full border px-2 py-0.5 text-center text-[9px] font-semibold tracking-wide uppercase"
 							>
 								<MorphText
 									text={auth.user?.role === 'admin' ? 'Administrator' : 'Member'}
@@ -523,7 +519,7 @@
 						<h2 class="text-sm font-semibold">Storage</h2>
 						<span class="text-overlay0 text-[10px]">
 							<MorphText
-								text={gallery.quota ? quotaGb(gallery.quota.quotaBytes) + ' GB plan' : '—'}
+								text={gallery.quota ? `${formatBytes(gallery.quota.quotaBytes)} plan` : '—'}
 								scale={false}
 							/>
 						</span>

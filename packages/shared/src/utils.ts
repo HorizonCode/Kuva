@@ -1,11 +1,27 @@
 /** Small, dependency-free helpers shared across apps. */
 
-const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const;
+const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB'] as const;
+const UNIT_PROMOTION = 1000;
 
+/**
+ * Uses binary divisors to match stored quotas, but promotes a unit once its
+ * value reaches 1,000 so 1,000 GB reads as 1 TB.
+ */
 export function formatBytes(bytes: number, fractionDigits = 1): string {
 	if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-	const exponent = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), BYTE_UNITS.length - 1);
-	const value = bytes / 1024 ** exponent;
+	let exponent = Math.min(
+		Math.floor(Math.log(bytes) / Math.log(1024)),
+		BYTE_UNITS.length - 1,
+	);
+	let value = bytes / 1024 ** exponent;
+	const displayDigits = exponent === 0 ? 0 : fractionDigits;
+	if (
+		Number(value.toFixed(displayDigits)) >= UNIT_PROMOTION &&
+		exponent < BYTE_UNITS.length - 1
+	) {
+		exponent += 1;
+		value /= 1024;
+	}
 	return `${value.toFixed(exponent === 0 ? 0 : fractionDigits)} ${BYTE_UNITS[exponent]}`;
 }
 

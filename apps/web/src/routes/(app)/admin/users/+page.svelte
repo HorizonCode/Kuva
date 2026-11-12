@@ -57,10 +57,12 @@
 	let secretUsername = $state('');
 
 	const filtered = $derived(
-		admin.users.filter((user) => {
-			const q = query.trim().toLowerCase();
-			return !q || user.username.toLowerCase().includes(q) || user.role.includes(q);
-		}),
+		admin.users
+			.filter((user) => {
+				const q = query.trim().toLowerCase();
+				return !q || user.username.toLowerCase().includes(q) || user.role.includes(q);
+			})
+			.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)),
 	);
 	const editingUser = $derived(admin.users.find((user) => user.id === editingId) ?? null);
 
@@ -333,7 +335,7 @@
 								<td class="px-4 py-3">
 									<span
 										class={cn(
-											'rounded-md border px-1.5 py-0.5 text-[8px] font-semibold tracking-wide uppercase',
+											'inline-flex items-center justify-center rounded-md border px-1.5 py-0.5 text-center text-[8px] font-semibold tracking-wide uppercase',
 											user.role === 'admin'
 												? 'border-mauve/25 bg-mauve/8 text-mauve'
 												: 'border-surface1/50 bg-surface0/40 text-subtext0',
