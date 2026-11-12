@@ -188,6 +188,7 @@ All variables are documented in [`.env.example`](../.env.example). The important
 | `STORAGE_PATH`                                | `./data/uploads`           | Original and thumbnail directory. Compose overrides to `/data/uploads`.                                     |
 | `STORAGE_LOW_SPACE_PERCENT`                   | `90`                       | Admin warning threshold for uploads-volume usage. Must be between 1 and 100.                                |
 | `SMART_DEVICE`                                | empty                      | Optional uploads block device for SMART checks; empty resolves it from `STORAGE_PATH`.                      |
+| `SMART_DEVICE_TYPE`                           | empty                      | Optional smartctl `-d` type (`scsi`, `sat`, `ata`, `nvme`) when auto-detection fails.                       |
 | `SMART_CHECK_INTERVAL_MS`                     | `900000`                   | Background SMART check interval. A failing result raises an admin warning (minimum 60000).                  |
 | `UPLOADS_HOST_PATH`                           | empty                      | Docker-only host directory bind-mounted at `/data/uploads`; empty uses the `kuva-uploads` named volume.     |
 | `MAX_FILE_SIZE`                               | `26214400` (25 MiB)        | Per-file upload limit. Keep proxy body limits at least as large.                                            |
@@ -206,6 +207,21 @@ All variables are documented in [`.env.example`](../.env.example). The important
 `NODE_ENV=production` makes `SESSION_SECRET` mandatory and prevents the development fallback. Cookies become `Secure` when the effective public origin uses `https://`.
 
 At startup the API logs a SMART preflight result. It checks whether `smartctl` is available (with `diskutil` as the macOS fallback) and whether the uploads block device is a readable block device. A failed check is logged as a warning and does not prevent the API from starting; scheduled SMART checks report `unavailable` until the host is configured.
+
+For Docker, the API image includes `smartmontools`, but the uploads block device must be exposed to the container and readable by its `bun` user. Add a local `docker-compose.override.yml`:
+
+```yaml
+services:
+  api:
+    devices:
+      - ${SMART_DEVICE:-/dev/sda}:${SMART_DEVICE:-/dev/sda}
+    group_add:
+      - "${SMART_DEVICE_GID:-6}"
+```
+
+Set `SMART_DEVICE` in `.env` to the host device behind the uploads directory (for example `/dev/sda`). The override also accepts `SMART_DEVICE_GID`; it defaults to `6`, the `disk` group on Debian and Ubuntu. Check the device and group with `lsblk` and `ls -l /dev/sda`. `docker compose up -d --build` merges `docker-compose.override.yml` automatically.
+
+If `smartctl` reports `Probable ATA device behind a SAT layer`, set `SMART_DEVICE_TYPE=scsi` (or the type reported by `smartctl --scan`). The API falls back to a health-only `smartctl -H` query when the full `-a` query does not return a health result.
 
 ### First-run and users
 

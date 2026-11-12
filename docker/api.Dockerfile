@@ -11,6 +11,11 @@ WORKDIR /app
 
 ENV NODE_ENV=production
 
+# smartctl powers the optional SMART health checks in the admin panel.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends smartmontools \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY --from=build --chown=bun:bun /app/node_modules ./node_modules
 COPY --from=build --chown=bun:bun /app/package.json ./package.json
 COPY --from=build --chown=bun:bun /app/bun.lock ./bun.lock

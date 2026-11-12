@@ -21,6 +21,7 @@ export interface AppConfig {
 	storagePath: string;
 	storageLowSpacePercent: number;
 	smartDevice: string | null;
+	smartDeviceType: string | null;
 	smartCheckIntervalMs: number;
 	maxFileSize: number;
 	allowedTypes: string[];
@@ -105,6 +106,10 @@ export function loadConfig(): AppConfig {
 	const rawStorage = process.env.STORAGE_PATH?.trim() || './data/uploads';
 	const storagePath = isAbsolute(rawStorage) ? rawStorage : resolve(REPO_ROOT, rawStorage);
 	const smartDevice = process.env.SMART_DEVICE?.trim() || null;
+	const smartDeviceType = process.env.SMART_DEVICE_TYPE?.trim() || null;
+	if (smartDeviceType && !/^[A-Za-z0-9][A-Za-z0-9,+._-]*$/.test(smartDeviceType)) {
+		throw new Error('SMART_DEVICE_TYPE must be a valid smartctl device type.');
+	}
 	const smartCheckIntervalMs = integer('SMART_CHECK_INTERVAL_MS', 900_000);
 	if (smartCheckIntervalMs < 60_000) {
 		throw new Error('SMART_CHECK_INTERVAL_MS must be at least 60000.');
@@ -159,6 +164,7 @@ export function loadConfig(): AppConfig {
 		storagePath,
 		storageLowSpacePercent,
 		smartDevice,
+		smartDeviceType,
 		smartCheckIntervalMs,
 		maxFileSize,
 		allowedTypes,

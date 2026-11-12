@@ -289,13 +289,38 @@ function parseSmartctlResult(result: CommandResult, device: string): StorageSmar
 	);
 }
 
+function smartctlArgs(mode: '-a' | '-H', device: string): string[] {
+	const args = [mode, '-j'];
+	if (config.smartDeviceType) args.push('-d', config.smartDeviceType);
+	args.push(device);
+	return args;
+}
+
 async function checkWithSmartctl(
 	command: string,
 	device: string,
 ): Promise<StorageSmartHealth> {
-	const result = await runCommand(command, ['-a', '-j', device], SMARTCTL_TIMEOUT_MS);
+	const result = await runCommand(command, smartctlArgs('-a', device), SMARTCTL_TIMEOUT_MS);
 	if (!result) return unavailable(device, 'Could not run smartctl.');
-	return parseSmartctlResult(result, device);
+	const health = parseSmartctlResult(result, device);
+	if (health.status === 'passed' || health.status === 'failing') return health;
+
+	// Some SATA devices behind a SAT/SCSI bridge expose health through -H but
+	// not the full attribute set requested by -a. Retry the health-only query.
+	const healthResult = await runCommand(command, smartctlArgs('-H', device), SMARTCTL_TIMEOUT_MS);
+	if (!healthResult) return health;
+	const healthOnly = parseSmartctlResult(healthResult, device);
+	if (healthOnly.status !== 'passed' && healthOnly.status !== 'failing') return health;
+	return {
+		...healthOnly,
+		model: health.model ?? healthOnly.model,
+		serial: health.serial ?? healthOnly.serial,
+		temperatureCelsius:
+			health.temperatureCelsius !== null && health.temperatureCelsius > 0
+				? health.temperatureCelsius
+				: healthOnly.temperatureCelsius,
+		powerOnHours: health.powerOnHours ?? healthOnly.powerOnHours,
+	};
 }
 
 function escapeRegex(value: string): string {
