@@ -17,7 +17,7 @@ import {
 	type UploadSessionRow,
 	type UserRow,
 } from '@kuva/lib';
-import { assertAllowedImage, detectImageType } from '../lib/image';
+import { detectImageType } from '../lib/image';
 import { ApiError, forbidden, notFound } from '../lib/errors';
 import {
 	saveFileUpload,
@@ -236,8 +236,8 @@ export async function completeResumableUpload(
 
 	let response;
 	try {
-		if (claimed.kind === 'image') {
-			const detected = assertAllowedImage(detectImageType(buffer), config.allowedTypes);
+		const detected = claimed.kind === 'image' ? detectImageType(buffer) : null;
+		if (detected) {
 			response = await saveUpload(
 				{
 					user,

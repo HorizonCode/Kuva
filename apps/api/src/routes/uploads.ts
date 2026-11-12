@@ -20,7 +20,7 @@ import {
 } from '../lib/auth';
 import { toUploadDTO } from '../lib/dto';
 import { ApiError, forbidden, notFound } from '../lib/errors';
-import { detectImageType, assertAllowedImage } from '../lib/image';
+import { detectImageType } from '../lib/image';
 import type { RateLimiter } from '../lib/rate-limit';
 import { authPlugin } from '../realtime/auth';
 import type { RealtimeHub } from '@kuva/realtime';
@@ -693,24 +693,39 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 				assertFileSize(file);
 
 				const buffer = new Uint8Array(await file.arrayBuffer());
-				const detected = assertAllowedImage(detectImageType(buffer), config.allowedTypes);
+				const detected = detectImageType(buffer);
 				const share = readShareOptions(request);
-				const result = await saveUpload(
-					{
-						user: principal.user,
-						buffer,
-						originalName: file.name || `upload.${detected.extension}`,
-						detected,
-						source: readSource(request, principal.method === 'session'),
-						...share,
-					},
-					deps,
-				);
+				const source = readSource(request, principal.method === 'session');
+				const originalName = file.name || (detected ? `upload.${detected.extension}` : 'file.bin');
+				const result = detected
+					? await saveUpload(
+							{
+								user: principal.user,
+								buffer,
+								originalName,
+								detected,
+								source,
+								...share,
+							},
+							deps,
+						)
+					: await saveFileUpload(
+							{
+								user: principal.user,
+								buffer,
+								originalName,
+								mimeType: file.type || 'application/octet-stream',
+								extension: extensionFromName(originalName),
+								source,
+								...share,
+							},
+							deps,
+						);
 				set.status = 201;
 				return result;
 			},
 			{
-				detail: { tags: ['Uploads'], summary: 'Upload an image' },
+				detail: { tags: ['Uploads'], summary: 'Upload an image or file' },
 				body: t.Object({ file: t.File() }),
 			},
 		)

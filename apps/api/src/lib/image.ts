@@ -104,27 +104,6 @@ export function detectImageType(buffer: Uint8Array): DetectedImage | null {
 	return null;
 }
 
-export function assertAllowedImage(
-	detected: DetectedImage | null,
-	allowedTypes: string[],
-): DetectedImage {
-	if (!detected) {
-		throw new ApiError(
-			415,
-			'Unsupported file: this is not a recognised image.',
-			'unsupported_type',
-		);
-	}
-	if (!allowedTypes.includes(detected.mimeType)) {
-		throw new ApiError(
-			415,
-			`This image type is not allowed. Allowed: ${allowedTypes.join(', ')}.`,
-			'unsupported_type',
-		);
-	}
-	return detected;
-}
-
 async function readMetadata(buffer: Uint8Array): Promise<{
 	metadata: Metadata;
 	width: number;
@@ -226,13 +205,4 @@ export async function processImage(
 		thumbHeight,
 		sizeBytes: original.byteLength,
 	};
-}
-
-export async function validateImageBuffer(
-	buffer: Uint8Array,
-	allowedTypes: string[],
-): Promise<DetectedImage> {
-	const detected = assertAllowedImage(detectImageType(buffer), allowedTypes);
-	await readMetadata(buffer);
-	return detected;
 }

@@ -21,7 +21,6 @@ process.env.WEB_ORIGIN = 'http://127.0.0.1:0';
 process.env.STORAGE_PATH = storagePath;
 process.env.UPLOAD_RATE_LIMIT = '500';
 process.env.LOGIN_RATE_LIMIT = '500';
-process.env.ALLOWED_TYPES = 'image/png,image/jpeg,image/gif,image/webp,image/avif,image/svg+xml';
 process.env.INVITATION_RATE_LIMIT = '5';
 process.env.STRIP_METADATA = 'true';
 

@@ -59,15 +59,6 @@ export const MAX_DOWNLOAD_LIMIT = 1_000_000;
 /** Public instance origins fit well within this limit. */
 export const PUBLIC_URL_MAX_LENGTH = 2048;
 
-export const DEFAULT_ALLOWED_TYPES = [
-	'image/png',
-	'image/jpeg',
-	'image/gif',
-	'image/webp',
-	'image/avif',
-	'image/svg+xml',
-] as const;
-
 export const SHORT_ID_LENGTH = 7;
 /** URL-safe, unambiguous alphabet (no 0/O, 1/I/l). */
 export const SHORT_ID_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz';

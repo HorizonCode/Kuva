@@ -438,7 +438,7 @@ describe('uploads', () => {
 		expect(metadata.height).toBe(80);
 	}, 15_000);
 
-	test('rejects an SVG document with a DOCTYPE declaration', async () => {
+	test('stores an SVG document with a DOCTYPE declaration as a regular file', async () => {
 		const user = await createUser('svg-doctype');
 		const response = await upload(user.secret, {
 			buffer: new TextEncoder().encode(
@@ -448,7 +448,14 @@ describe('uploads', () => {
 			type: 'image/svg+xml',
 		});
 
-		expect(response.status).toBe(415);
+		expect(response.status).toBe(201);
+		const body = (await response.json()) as UploadResponse;
+		expect(body.upload.kind).toBe('file');
+		expect(body.upload.url).toContain(`/f/${body.upload.shortId}`);
+
+		const raw = await fetch(body.upload.rawUrl);
+		expect(raw.status).toBe(200);
+		expect(raw.headers.get('content-security-policy')).toContain('sandbox');
 	}, 15_000);
 
 	test('serves an Open Graph preview page to Discordbot', async () => {
@@ -504,20 +511,23 @@ describe('uploads', () => {
 		expect(forcedRaw.headers.get('content-type')).toBe('image/png');
 	}, 15_000);
 
-	test('rejects a file whose magic bytes are not an image', async () => {
+	test('stores a non-image sent to the image endpoint as a regular file', async () => {
 		const user = await createUser('spoofer');
+		const content = 'this is definitely not an image';
 		const response = await upload(user.secret, {
-			buffer: new TextEncoder().encode('this is definitely not an image'),
+			buffer: new TextEncoder().encode(content),
 			name: 'innocent.png',
 			type: 'image/png',
 		});
 
-		expect(response.status).toBe(415);
-		const body = await response.text();
-		expect(body.toLowerCase()).toContain('unsupported');
+		expect(response.status).toBe(201);
+		const body = (await response.json()) as UploadResponse;
+		expect(body.upload.kind).toBe('file');
+		expect(body.upload.url).toContain(`/f/${body.upload.shortId}`);
 
-		const [row] = await db.select({ count: sql<number>`count(*)::int` }).from(uploads);
-		expect(row?.count).toBe(0);
+		const raw = await fetch(body.upload.rawUrl);
+		expect(raw.status).toBe(200);
+		expect(await raw.text()).toBe(content);
 	}, 15_000);
 });
 

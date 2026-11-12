@@ -193,7 +193,6 @@ All variables are documented in [`.env.example`](../.env.example). The important
 | `SMART_CHECK_INTERVAL_MS`                     | `900000`                         | Background SMART check interval. A failing result raises an admin warning (minimum 60000).                  |
 | `UPLOADS_HOST_PATH`                           | empty                            | Docker-only host directory bind-mounted at `/data/uploads`; empty uses the `kuva-uploads` named volume.     |
 | `MAX_FILE_SIZE`                               | `26214400` (25 MiB)              | Per-file upload limit. Keep proxy body limits at least as large.                                            |
-| `ALLOWED_TYPES`                               | PNG, JPEG, GIF, WebP, AVIF, SVG  | MIME allowlist; file signatures are independently verified.                                                 |
 | `STRIP_METADATA`                              | `true`                           | Re-encodes non-animated images to remove EXIF/GPS.                                                          |
 | `CLAMAV_ENABLED`                              | `true` in Compose, `false` local | Scan images and files with clamd; flagged uploads are quarantined and never published.                      |
 | `CLAMAV_HOST` / `CLAMAV_PORT`                 | `clamav` / `3310`                | clamd address. Compose uses the bundled `clamav` service; host installs usually use `127.0.0.1`.            |
@@ -211,7 +210,7 @@ All variables are documented in [`.env.example`](../.env.example). The important
 
 `NODE_ENV=production` makes `SESSION_SECRET` mandatory and prevents the development fallback. Cookies become `Secure` when the effective public origin uses `https://`.
 
-If your existing `.env` pins `ALLOWED_TYPES`, add `image/svg+xml` to that list to enable SVG uploads.
+Kuva accepts every file type. Recognised PNG, JPEG, GIF, WebP, AVIF and SVG images are validated and get thumbnails; every other file is stored and shared as a regular download.
 
 ### Virus scanning (ClamAV)
 

@@ -1,7 +1,6 @@
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-	DEFAULT_ALLOWED_TYPES,
 	DEFAULT_MAX_FILE_SIZE,
 	DEFAULT_QUOTA_BYTES,
 	normalizeHttpOrigin,
@@ -24,7 +23,6 @@ export interface AppConfig {
 	smartDeviceType: string | null;
 	smartCheckIntervalMs: number;
 	maxFileSize: number;
-	allowedTypes: string[];
 	stripMetadata: boolean;
 	defaultQuotaBytes: number;
 	sessionTtlDays: number;
@@ -123,18 +121,6 @@ export function loadConfig(): AppConfig {
 		throw new Error('STORAGE_LOW_SPACE_PERCENT must be between 1 and 100.');
 	}
 
-	const allowedTypes = (
-		process.env.ALLOWED_TYPES?.trim()
-			? process.env.ALLOWED_TYPES.split(',')
-			: [...DEFAULT_ALLOWED_TYPES]
-	)
-		.map((type) => type.trim().toLowerCase())
-		.filter(Boolean);
-
-	if (allowedTypes.length === 0) {
-		throw new Error('ALLOWED_TYPES must contain at least one MIME type.');
-	}
-
 	const apiOrigins = unique([envBaseUrl, envWebOrigin, ...developmentOrigins]);
 
 	const maxFileSize = integer('MAX_FILE_SIZE', DEFAULT_MAX_FILE_SIZE);
@@ -178,7 +164,6 @@ export function loadConfig(): AppConfig {
 		smartDeviceType,
 		smartCheckIntervalMs,
 		maxFileSize,
-		allowedTypes,
 		stripMetadata: bool('STRIP_METADATA', true),
 		defaultQuotaBytes: integer('DEFAULT_QUOTA_BYTES', DEFAULT_QUOTA_BYTES),
 		sessionTtlDays: integer('SESSION_TTL_DAYS', 30),
