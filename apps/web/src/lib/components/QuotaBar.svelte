@@ -32,11 +32,21 @@
 
 <div class={cn('w-full', className)}>
 	{#if quota}
-		<div class="mb-2 flex items-baseline justify-between gap-2">
+		<div
+			class={cn(
+				'mb-2',
+				compact ? 'flex flex-col gap-0.5' : 'flex items-baseline justify-between gap-2',
+			)}
+		>
 			<span class={compact ? 'text-subtext0 text-[11px] font-medium' : 'text-subtext0 text-xs'}>
 				Storage
 			</span>
-			<span class="text-overlay0 text-[11px] tabular-nums">
+			<span
+				class={cn(
+					'text-overlay0 text-[11px] tabular-nums',
+					compact && 'whitespace-nowrap',
+				)}
+			>
 				<span class="text-subtext0"><MorphText text={formatBytes(quota.usedBytes)} /></span>
 				of <MorphText text={formatBytes(quota.quotaBytes)} />
 			</span>
