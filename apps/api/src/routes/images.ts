@@ -9,9 +9,13 @@ import {
 	type PublicShareDTO,
 } from '@kuva/shared';
 import { createHash } from 'node:crypto';
+import { copyFile, mkdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Elysia, t } from 'elysia';
 import sharp from 'sharp';
-import { config } from '@kuva/lib';
+import { config, instanceFontPath, readOriginalFile, readThumbnailFile } from '@kuva/lib';
 import type { UploadRow } from '@kuva/lib';
 import { getClientIp, verifyPassword } from '../lib/auth';
 import type { RateLimiter } from '../lib/rate-limit';
@@ -23,7 +27,6 @@ import {
 	readUnlockKey,
 	unlockCookie,
 } from '../lib/share-crypto';
-import { readOriginalFile, readThumbnailFile } from '@kuva/lib';
 import type { RealtimeHub } from '@kuva/realtime';
 import { claimDownload, consumeUploadOnce, findPublicUploadByShortId } from '../services/uploads';
 import {
@@ -85,7 +88,6 @@ const SOCIAL_CARD_LOGO = `<g transform="translate(-52 -52) scale(0.34666667) tra
 			<circle cx="342" cy="170" r="30" fill="#ffffff"/>
 		</g>`;
 const SOCIAL_CARD_LOGO_TOKEN = '{{SOCIAL_CARD_LOGO}}';
-const SOCIAL_CARD_NAME_TOKEN = '{{SOCIAL_CARD_NAME}}';
 
 // Mirrors packages/doc-viewer/src/documents.ts. Keep this list in sync when
 // the viewer adds another public-preview format.
@@ -146,7 +148,6 @@ const SOCIAL_CARD_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" he
 		<circle r="62" fill="none" stroke="#cba6f7" stroke-opacity=".16"/>
 		${SOCIAL_CARD_LOGO_TOKEN}
 	</g>
-	${SOCIAL_CARD_NAME_TOKEN}
 	<rect x="534" y="206" width="132" height="6" rx="3" fill="url(#spectrum)"/>
 	<g>
 		<rect x="70" y="280" width="244" height="256" rx="30" fill="#1e1e2e" fill-opacity=".8" stroke="#cdd6f4" stroke-opacity=".09"/>
@@ -316,7 +317,6 @@ function tailoredSocialCardSvg(kind: TailoredSocialCardKind): string {
 		<circle r="62" fill="none" stroke="${accent}" stroke-opacity=".16"/>
 		${SOCIAL_CARD_LOGO_TOKEN}
 	</g>
-	${SOCIAL_CARD_NAME_TOKEN}
 	<rect x="534" y="206" width="132" height="6" rx="3" fill="${accent}" fill-opacity=".8"/>
 	${SOCIAL_CARD_ART[kind](accent)}
 </svg>`;
@@ -347,11 +347,175 @@ function socialCardLogo(logo: string | null): Promise<Buffer | null> {
 	return result;
 }
 
+const SOCIAL_CARD_FONT_DIR = fileURLToPath(new URL('../../assets/fonts', import.meta.url));
+const SOCIAL_CARD_TTF_DIR = join(tmpdir(), 'kuva-social-card-fonts');
+const SOCIAL_CARD_NAME_LEFT = 590;
+const SOCIAL_CARD_NAME_TOP = 118;
+const SOCIAL_CARD_NAME_MAX_WIDTH = 560;
+const SOCIAL_CARD_NAME_SIZE = 40;
+const SOCIAL_CARD_NAME_COLOR = { r: 205, g: 214, b: 244, alpha: 1 };
+
+interface SocialCardFont {
+	family: string;
+	file: string | null;
+}
+
+const socialCardFontFiles = new Map<string, Promise<string | null>>();
+
+async function existingFontFile(path: string): Promise<string | null> {
+	try {
+		return (await Bun.file(path).exists()) ? path : null;
+	} catch {
+		return null;
+	}
+}
+
+/** Pango in the runtime can use TTF/OTF but not WOFF2, so unpack imported
+ * Fontsource files once and cache the result for the process lifetime. */
+function socialCardTtf(source: string, cacheKey: string): Promise<string | null> {
+	const cached = socialCardFontFiles.get(cacheKey);
+	if (cached) return cached;
+
+	const result = (async (): Promise<string | null> => {
+		const target = join(SOCIAL_CARD_TTF_DIR, `${cacheKey}.ttf`);
+		if (await existingFontFile(target)) return target;
+
+		const temporary = join(SOCIAL_CARD_TTF_DIR, `${cacheKey}.woff2`);
+		try {
+			await mkdir(SOCIAL_CARD_TTF_DIR, { recursive: true });
+			await copyFile(source, temporary);
+			const decompressed = Bun.spawnSync(['woff2_decompress', temporary]);
+			if (decompressed.exitCode !== 0) return null;
+			return (await Bun.file(target).exists()) ? target : null;
+		} catch {
+			return null;
+		} finally {
+			await rm(temporary, { force: true }).catch(() => undefined);
+		}
+	})();
+
+	socialCardFontFiles.set(cacheKey, result);
+	return result;
+}
+
+function socialCardFontFamily(family: string | null | undefined, fallback: string): string {
+	const clean = (family ?? '').replace(/["\\]/g, '').replace(/\s+/g, ' ').trim();
+	return clean || fallback;
+}
+
+async function socialCardFont(settings: InstanceSettingsDTO): Promise<SocialCardFont> {
+	if (settings.font === 'custom' && settings.customFont) {
+		const custom = settings.customFont;
+		const file = await socialCardTtf(
+			instanceFontPath(custom.version),
+			`custom-${custom.version}`,
+		);
+		if (file) {
+			return { family: socialCardFontFamily(custom.family, 'sans'), file };
+		}
+	}
+
+	switch (settings.font) {
+		case 'unbounded': {
+			const file = await existingFontFile(
+				join(SOCIAL_CARD_FONT_DIR, 'unbounded-latin.ttf'),
+			);
+			if (file) return { family: 'Unbounded', file };
+			break;
+		}
+		case 'mono': {
+			const file = await existingFontFile(
+				join(SOCIAL_CARD_FONT_DIR, 'space-mono-latin-700.ttf'),
+			);
+			if (file) return { family: 'Space Mono', file };
+			const fallback = await existingFontFile(
+				'/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf',
+			);
+			if (fallback) return { family: 'DejaVu Sans Mono', file: fallback };
+			break;
+		}
+		case 'serif': {
+			const file = await existingFontFile(
+				'/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf',
+			);
+			if (file) return { family: 'DejaVu Serif', file };
+			return { family: 'Georgia', file: null };
+		}
+		case 'system':
+			break;
+	}
+
+	const file = await existingFontFile('/usr/share/fonts/opentype/inter/Inter-SemiBold.otf');
+	if (file) return { family: 'Inter', file };
+	return { family: 'Helvetica', file: null };
+}
+
 function socialCardName(name: string): string {
 	const characters = Array.from(name.trim());
 	const truncated =
 		characters.length > 26 ? `${characters.slice(0, 26).join('')}…` : characters.join('');
-	return `<text x="590" y="148" fill="#cdd6f4" font-family="Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="40" font-weight="650" letter-spacing="-1.2">${escapeHtml(truncated || 'Kuva')}</text>`;
+	return truncated || 'Kuva';
+}
+
+interface SocialCardNameImage {
+	buffer: Buffer;
+	width: number;
+}
+
+async function renderSocialCardNameText(
+	text: string,
+	font: SocialCardFont,
+): Promise<SocialCardNameImage> {
+	const { data, info } = await sharp({
+		text: {
+			text,
+			font: `${font.family} ${SOCIAL_CARD_NAME_SIZE}`,
+			...(font.file ? { fontfile: font.file } : {}),
+			rgba: true,
+		},
+	})
+		.png()
+		.toBuffer({ resolveWithObject: true });
+
+	const buffer = await sharp({
+		create: {
+			width: info.width,
+			height: info.height,
+			channels: 4,
+			background: SOCIAL_CARD_NAME_COLOR,
+		},
+	})
+		.composite([{ input: data, blend: 'dest-in' }])
+		.png()
+		.toBuffer();
+
+	return { buffer, width: info.width };
+}
+
+async function socialCardNameImage(
+	name: string,
+	font: SocialCardFont,
+): Promise<SocialCardNameImage> {
+	let text = socialCardName(name);
+	let image = await renderSocialCardNameText(text, font);
+
+	while (image.width > SOCIAL_CARD_NAME_MAX_WIDTH) {
+		const characters = Array.from(text.endsWith('…') ? text.slice(0, -1) : text);
+		if (characters.length <= 1) break;
+		const keep = Math.max(
+			1,
+			Math.min(
+				characters.length - 1,
+				Math.floor((characters.length - 1) * (SOCIAL_CARD_NAME_MAX_WIDTH / image.width)),
+			),
+		);
+		const next = `${characters.slice(0, keep).join('').trimEnd()}…`;
+		if (next === text) break;
+		text = next;
+		image = await renderSocialCardNameText(text, font);
+	}
+
+	return image;
 }
 
 async function renderSocialCard(
@@ -359,12 +523,15 @@ async function renderSocialCard(
 	settings: InstanceSettingsDTO,
 ): Promise<Blob> {
 	const logo = await socialCardLogo(settings.logo);
+	const font = await socialCardFont(settings);
+	const name = await socialCardNameImage(settings.name, font);
 	const base = kind === 'all' ? SOCIAL_CARD_SVG : tailoredSocialCardSvg(kind);
-	const svg = base
-		.replaceAll(SOCIAL_CARD_LOGO_TOKEN, () => (logo ? '' : SOCIAL_CARD_LOGO))
-		.replaceAll(SOCIAL_CARD_NAME_TOKEN, () => socialCardName(settings.name));
+	const svg = base.replaceAll(SOCIAL_CARD_LOGO_TOKEN, () => (logo ? '' : SOCIAL_CARD_LOGO));
 	let image = sharp(Buffer.from(svg));
 	if (logo) image = image.composite([{ input: logo, left: 437, top: 52 }]);
+	image = image.composite([
+		{ input: name.buffer, left: SOCIAL_CARD_NAME_LEFT, top: SOCIAL_CARD_NAME_TOP },
+	]);
 	const buffer = await image.png().toBuffer();
 	return new Blob([new Uint8Array(buffer)], { type: 'image/png' });
 }
@@ -375,7 +542,11 @@ function socialCard(kind: SocialCardKind, settings: InstanceSettingsDTO): Promis
 	const logoKey = createHash('sha1')
 		.update(settings.logo ?? '')
 		.digest('hex');
-	const cacheKey = `${kind}:${settings.name}:${logoKey}`;
+	const fontKey =
+		settings.font === 'custom'
+			? `custom:${settings.customFont?.version ?? ''}:${settings.customFont?.family ?? ''}`
+			: settings.font;
+	const cacheKey = `${kind}:${settings.name}:${logoKey}:${fontKey}`;
 	let cached = socialCardCache.get(cacheKey);
 	if (!cached) {
 		cached = renderSocialCard(kind, settings);

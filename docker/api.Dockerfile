@@ -14,7 +14,7 @@ ENV NODE_ENV=production
 # smartctl powers the optional SMART health checks in the admin panel. Fonts
 # back the server-rendered social cards; the slim image otherwise has none.
 RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends smartmontools fontconfig fonts-inter \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends smartmontools fontconfig fonts-inter fonts-dejavu-core woff2 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build --chown=bun:bun /app/node_modules ./node_modules
