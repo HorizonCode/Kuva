@@ -1,10 +1,10 @@
 <script lang="ts">
 	import type { QuotaDTO } from '@kuva/shared';
 	import { formatBytes } from '@kuva/shared';
-	import MorphText from '$lib/components/MorphText.svelte';
-	import ProgressRing from '$lib/components/ProgressRing.svelte';
-	import { Progress } from '$lib/components/ui/progress';
-	import { cn } from '$lib/utils';
+	import MorphText from '#lib/components/MorphText.svelte';
+	import ProgressRing from '#lib/components/ProgressRing.svelte';
+	import { Progress } from '#lib/components/ui/progress/index.ts';
+	import { cn } from '#lib/utils.ts';
 
 	let {
 		quota,
@@ -39,11 +39,9 @@
 	{#if quota}
 		{#if compact}
 			<div class="flex items-center gap-3">
-				<ProgressRing progress={percent} size={44} stroke={4} tone={tone} />
+				<ProgressRing progress={percent} size={44} stroke={4} {tone} />
 				<div class="min-w-0 flex-1">
-					<p class="text-overlay0 text-[9px] font-semibold tracking-[0.14em] uppercase">
-						Storage
-					</p>
+					<p class="text-overlay0 text-[9px] font-semibold tracking-[0.14em] uppercase">Storage</p>
 					<p
 						class="text-text mt-1.5 text-[12px] leading-none font-semibold whitespace-nowrap tabular-nums"
 					>
@@ -66,10 +64,7 @@
 				value={percent}
 				aria-label="Storage used"
 				aria-valuetext={`${formatBytes(quota.usedBytes)} of ${formatBytes(quota.quotaBytes)}`}
-				class={cn(
-					'[&>[data-slot=progress-indicator]]:bg-mauve bg-white/[0.06] h-2',
-					indicatorTone,
-				)}
+				class={cn('[&>[data-slot=progress-indicator]]:bg-mauve h-2 bg-white/[0.06]', indicatorTone)}
 			/>
 		{/if}
 	{:else}

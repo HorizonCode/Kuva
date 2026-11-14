@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>A quiet home for everything you share.</strong><br />
-  Self-hosted image, file, text and link hosting for ShareX, XerahS and small teams.
+  Self-hosted image, file, text and link hosting with folders for ShareX, XerahS and small teams.
 </p>
 
 <p align="center">
@@ -18,19 +18,20 @@
 
 ![Kuva landing page](docs/assets/landing.png)
 
-Kuva turns an upload into a share link. Send an image, a file, a text paste or a URL from ShareX, XerahS, the browser or the API. Kuva stores it on your machine and gives you a link you can share. Accounts, quotas, API keys, invitations and instance branding live in the admin panel. Any upload can be password-protected, made one-time, or given an expiry.
+Kuva turns an upload into a share link. Send an image, a file, a text paste or a URL from ShareX, XerahS, the web app or the API. Kuva stores it on your machine and gives you a link you can share. Organise uploads into nested folders, star the ones you use often, and recover removed files from Trash. Accounts, quotas, API keys, invitations and instance branding live in the admin panel. Any upload can be password-protected, made one-time, capped or given an expiry; folder links support passwords and expiry too.
 
 The stack is a single Docker Compose deployment: Caddy, SvelteKit, Elysia, PostgreSQL, DragonflyDB, ClamAV and a cleanup worker. There is no hosted service, third-party captcha, analytics or external storage in the default setup.
 
 ## What it does
 
 - **ShareX and XerahS:** generate a prefilled `.sxcu` uploader for images, files, text or URL share links.
+- **Files and folders:** nested folders with breadcrumbs, favorites for files and folders, and a file Trash with restore and permanent deletion. Selected files can be copied as links, moved, trashed or switched between public and private in bulk.
 - **Images, files, text, links:** image validation and metadata stripping, SVG previews, downloadable files, escaped text pastes and previewed URL share links.
-- **Share controls:** AES-256-GCM password protection, one-time reads, scheduled expiry, lifetime download caps, preview-free download/redirect links, and post-upload link/password management.
+- **Share controls:** AES-256-GCM password protection, one-time reads, scheduled expiry, lifetime download caps and preview-free download/redirect links for uploads. Uploads and folder links can be made public or private after creation; folder links also support passwords and expiry. A private link stays previewable by its signed-in owner while everyone else gets a 404.
 - **View counts:** public page views are counted for images, files, pastes and links.
-- **Accounts and roles:** invitation-only registration, per-user galleries and quotas, hashed API keys and admin user management.
+- **Accounts and roles:** invitation-only registration, per-user file libraries and quotas, hashed API keys and admin user management.
 - **Virus scanning:** images and files are scanned by the bundled ClamAV container by default, with freshclam updating signatures automatically; flagged uploads are quarantined, and public pages show the scan result.
-- **Live updates:** authenticated WebSockets keep galleries, quotas and admin views in sync.
+- **Live updates:** authenticated WebSockets keep files, quotas and admin views in sync.
 - **One origin:** Caddy serves the app, API, public links and WebSockets on one port.
 - **Local-first:** PostgreSQL, DragonflyDB and uploads stay on the host.
 - **Guided install:** checks prerequisites, generates secrets, builds, starts and health-checks the stack, with in-place updates and a safe uninstall.
@@ -101,9 +102,9 @@ Set `POSTGRES_PASSWORD` and `SESSION_SECRET` before starting. Generate a session
 1. Sign in and open **Settings → Uploaders**.
 2. Choose ShareX or XerahS, then images, files, text or URL share links.
 3. Generate and download the `.sxcu` file. It contains a dedicated API key.
-4. Import the file. The next upload puts a Kuva link on your clipboard.
+4. Import the file. The next upload appears in **Files** and puts a Kuva link on your clipboard.
 
-The [API guide](docs/api.md) has the endpoint table, raw `curl` examples and the protected/one-time share headers.
+The [API guide](docs/api.md) has the endpoint tables for uploads, folders and trash, raw `curl` examples and the protected/one-time share headers.
 
 ## Configuration
 
@@ -123,7 +124,7 @@ For TLS, reverse proxies, backups, updates and troubleshooting, see [self-hostin
 ## Documentation
 
 - [Self-hosting](docs/self-hosting.md): installer, Docker, configuration, TLS, backups, updates and troubleshooting.
-- [API and integrations](docs/api.md): ShareX/XerahS, endpoints and protected shares.
+- [API and integrations](docs/api.md): ShareX/XerahS, upload and folder endpoints, favorites, trash and protected shares.
 - [Development](docs/development.md): local setup, tests, architecture and security notes.
 - [`.env.example`](.env.example): configuration reference.
 
@@ -143,7 +144,7 @@ The web app and API are at `http://localhost:3001`; Vite proxies API and WebSock
 
 ## Security
 
-Kuva hashes passwords with Argon2id, stores session and API-key secrets as hashes, scopes every gallery operation to its owner, strips image metadata by default, validates image bytes, and serves arbitrary files as downloads. Password-protected shares are encrypted at rest; one-time shares are claimed atomically. Public share links are capabilities: anyone with the link can open them unless a password or expiry is set.
+Kuva hashes passwords with Argon2id, stores session and API-key secrets as hashes, scopes every file and folder operation to its owner, strips image metadata by default, validates image bytes, and serves arbitrary files as downloads. Password-protected uploads are encrypted at rest; one-time shares are claimed atomically. Public upload and folder links are capabilities: anyone with the link can open them unless a password, expiry or private setting restricts it.
 
 The detailed threat model is in [development](docs/development.md#security-model). Report security issues through GitHub's private security advisory form, not a public issue.
 

@@ -39,6 +39,7 @@ async function main(): Promise<void> {
 	runtime.hub.attachServer(server);
 	runtime.hub.startHeartbeat();
 	runtime.stats.start();
+	runtime.reconciler.start();
 	runtime.smart.start();
 
 	console.log(`[kuva] API listening on http://${config.host}:${server.port}`);
@@ -51,6 +52,7 @@ async function main(): Promise<void> {
 		stopping = true;
 		console.log(`\n[kuva] ${signal} received; shutting down.`);
 		runtime.stats.stop();
+		runtime.reconciler.stop();
 		runtime.smart.stop();
 		await runtime.views.stop();
 		runtime.hub.stop();

@@ -1,3 +1,5 @@
+import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import adapter from '@sveltejs/adapter-bun';
 import { fileURLToPath } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
 import { sveltekit } from '@sveltejs/kit/vite';
@@ -47,16 +49,19 @@ const proxy = {
 	'/og-card.png': { target: apiTarget, changeOrigin: true },
 	// Page routes are served by SvelteKit; only raw delivery stays on the API.
 	'^/(i|f|p)/[^/]+/raw': { target: apiTarget, changeOrigin: true },
+	'^/d/[^/]+/(raw|thumb)/[^/]+': { target: apiTarget, changeOrigin: true },
 };
 
 export default defineConfig({
-	plugins: [tailwindcss(), sveltekit(), pasteViewerWatcher()],
-	server: {
-		port: webPort,
-		strictPort: true,
-		proxy,
-	},
-	preview: {
-		proxy,
-	},
+	plugins: [
+		tailwindcss(),
+		sveltekit({
+			preprocess: vitePreprocess(),
+			adapter: adapter({ out: 'build', precompress: true }),
+			csrf: { trustedOrigins: [] },
+		}),
+		pasteViewerWatcher(),
+	],
+	server: { port: webPort, strictPort: true, proxy },
+	preview: { proxy },
 });

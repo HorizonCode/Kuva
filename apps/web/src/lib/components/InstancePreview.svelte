@@ -6,7 +6,7 @@
 		INSTANCE_BORDER_RADIUS_MIN,
 		type InstanceSettingsDTO,
 	} from '@kuva/shared';
-	import { instanceFontFace, instanceFontStack, previewColor } from '$lib/instance.svelte';
+	import { instanceFontFace, instanceFontStack, previewColor } from '#lib/instance.svelte.ts';
 
 	let { settings }: { settings: InstanceSettingsDTO } = $props();
 

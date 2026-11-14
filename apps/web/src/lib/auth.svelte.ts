@@ -59,11 +59,7 @@ class AuthStore {
 		}
 	}
 
-	async login(
-		username: string,
-		password: string,
-		captcha: CaptchaProof,
-	): Promise<LoginResponse> {
+	async login(username: string, password: string, captcha: CaptchaProof): Promise<LoginResponse> {
 		const { data, error } = await getApi().api.auth.login.post({
 			username,
 			password,
@@ -135,20 +131,23 @@ class AuthStore {
 
 	async beginTwoFactorSetup(): Promise<TwoFactorSetupResponse> {
 		const { data, error } = await getApi().api.auth['2fa'].setup.post();
-		if (error || !data) throw new Error(apiErrorMessage(error, 'Could not start two-factor setup.'));
+		if (error || !data)
+			throw new Error(apiErrorMessage(error, 'Could not start two-factor setup.'));
 		return data;
 	}
 
 	async enableTwoFactor(code: string): Promise<TwoFactorEnableResponse> {
 		const { data, error } = await getApi().api.auth['2fa'].enable.post({ code });
-		if (error || !data) throw new Error(apiErrorMessage(error, 'Could not enable two-factor authentication.'));
+		if (error || !data)
+			throw new Error(apiErrorMessage(error, 'Could not enable two-factor authentication.'));
 		this.user = data.user;
 		return data;
 	}
 
 	async disableTwoFactor(password: string, code: string): Promise<void> {
 		const { error } = await getApi().api.auth['2fa'].disable.post({ password, code });
-		if (error) throw new Error(apiErrorMessage(error, 'Could not disable two-factor authentication.'));
+		if (error)
+			throw new Error(apiErrorMessage(error, 'Could not disable two-factor authentication.'));
 		if (this.user) this.user = { ...this.user, twoFactorEnabled: false };
 	}
 

@@ -6,9 +6,9 @@
 		normalizeHttpOrigin,
 		type InstanceSettingsDTO,
 	} from '@kuva/shared';
-	import { apiErrorMessage, getApi } from '$lib/api';
-	import { Badge } from '$lib/components/ui/badge';
-	import { Button } from '$lib/components/ui/button';
+	import { apiErrorMessage, getApi } from '#lib/api.ts';
+	import { Badge } from '#lib/components/ui/badge/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
 	import {
 		Card,
 		CardContent,
@@ -16,19 +16,19 @@
 		CardFooter,
 		CardHeader,
 		CardTitle,
-	} from '$lib/components/ui/card';
-	import { Separator } from '$lib/components/ui/separator';
-	import { Skeleton } from '$lib/components/ui/skeleton';
-	import { Switch } from '$lib/components/ui/switch';
-	import { Tabs, TabsContent, TabsList, TabsTrigger } from '$lib/components/ui/tabs';
-	import InstanceAppearanceFields from '$lib/components/InstanceAppearanceFields.svelte';
-	import InstanceCopyFields from '$lib/components/InstanceCopyFields.svelte';
-	import InstanceIdentityFields from '$lib/components/InstanceIdentityFields.svelte';
-	import InstanceNetworkFields from '$lib/components/InstanceNetworkFields.svelte';
-	import InstancePreview from '$lib/components/InstancePreview.svelte';
-	import InstanceShapeFields from '$lib/components/InstanceShapeFields.svelte';
-	import { instance } from '$lib/instance.svelte';
-	import { toasts } from '$lib/toasts.svelte';
+	} from '#lib/components/ui/card/index.ts';
+	import { Separator } from '#lib/components/ui/separator/index.ts';
+	import { Skeleton } from '#lib/components/ui/skeleton/index.ts';
+	import { Switch } from '#lib/components/ui/switch/index.ts';
+	import { Tabs, TabsContent, TabsList, TabsTrigger } from '#lib/components/ui/tabs/index.ts';
+	import InstanceAppearanceFields from '#lib/components/InstanceAppearanceFields.svelte';
+	import InstanceCopyFields from '#lib/components/InstanceCopyFields.svelte';
+	import InstanceIdentityFields from '#lib/components/InstanceIdentityFields.svelte';
+	import InstanceNetworkFields from '#lib/components/InstanceNetworkFields.svelte';
+	import InstancePreview from '#lib/components/InstancePreview.svelte';
+	import InstanceShapeFields from '#lib/components/InstanceShapeFields.svelte';
+	import { instance } from '#lib/instance.svelte.ts';
+	import { toasts } from '#lib/toasts.svelte.ts';
 
 	const tabs = [
 		{
@@ -116,10 +116,10 @@
 			instance.apply(data);
 			toasts.success(
 				'Instance updated',
-				'The new logo, name, content, theme and public address are live.',
+				'Your branding, content and public address changes are live.',
 			);
 		} catch (cause) {
-			toasts.error('Could not update instance', apiErrorMessage(cause));
+			toasts.error('Could not save instance settings', apiErrorMessage(cause, 'Please try again.'));
 		} finally {
 			saving = false;
 		}

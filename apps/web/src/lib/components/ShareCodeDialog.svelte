@@ -2,11 +2,11 @@
 	import { onMount } from 'svelte';
 	import { Check, Copy, Download, ExternalLink, QrCode, Share2 } from '@lucide/svelte';
 	import QRCode from 'qrcode';
-	import { Button } from '$lib/components/ui/button';
-	import Sheet from '$lib/components/Sheet.svelte';
-	import { shareCodes, type ShareCodeTarget } from '$lib/share-formats';
-	import { toasts } from '$lib/toasts.svelte';
-	import { copyText } from '$lib/utils';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import Sheet from '#lib/components/Sheet.svelte';
+	import { shareCodes, type ShareCodeTarget } from '#lib/share-formats.ts';
+	import { toasts } from '#lib/toasts.svelte.ts';
+	import { copyText } from '#lib/utils.ts';
 
 	let {
 		open = false,
@@ -66,9 +66,9 @@
 			await copyText(value);
 			copied = label;
 			window.setTimeout(() => (copied = ''), 1800);
-			toasts.success(`${label} copied`);
+			toasts.success(`${label} copied`, 'Ready to paste.');
 		} catch {
-			toasts.error('Could not copy');
+			toasts.error('Could not copy to clipboard', 'Select the value and copy it manually.');
 		}
 	}
 
@@ -78,7 +78,7 @@
 			await navigator.share({ title: target.name, url: target.pageUrl });
 		} catch (error) {
 			if (error instanceof DOMException && error.name === 'AbortError') return;
-			toasts.error('Could not open the share sheet');
+			toasts.error('Could not open the share sheet', 'Copy the link instead.');
 		}
 	}
 </script>

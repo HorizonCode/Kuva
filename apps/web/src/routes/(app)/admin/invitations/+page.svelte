@@ -2,17 +2,17 @@
 	import { Ban, Copy, Plus, Ticket } from '@lucide/svelte';
 	import type { InvitationDTO } from '@kuva/shared';
 	import { formatDate, relativeTime } from '@kuva/shared';
-	import { apiErrorMessage, getApi } from '$lib/api';
-	import Button from '$lib/components/Button.svelte';
-	import MorphText from '$lib/components/MorphText.svelte';
-	import Sheet from '$lib/components/Sheet.svelte';
-	import { Button as UiButton } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import { admin } from '$lib/realtime/admin.svelte';
-	import { toasts } from '$lib/toasts.svelte';
-	import { cn, copyText } from '$lib/utils';
-	import { instance } from '$lib/instance.svelte';
+	import { apiErrorMessage, getApi } from '#lib/api.ts';
+	import Button from '#lib/components/Button.svelte';
+	import MorphText from '#lib/components/MorphText.svelte';
+	import Sheet from '#lib/components/Sheet.svelte';
+	import { Button as UiButton } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { admin } from '#lib/realtime/admin.svelte.ts';
+	import { toasts } from '#lib/toasts.svelte.ts';
+	import { cn, copyText } from '#lib/utils.ts';
+	import { instance } from '#lib/instance.svelte.ts';
 
 	let inviteFormOpen = $state(false);
 	let inviteHours = $state('24');
@@ -48,7 +48,10 @@
 		event.preventDefault();
 		const hours = Number(inviteHours);
 		if (!Number.isInteger(hours) || hours < 1 || hours > 720) {
-			toasts.error('Invalid validity', 'Choose a whole number of hours between 1 and 720.');
+			toasts.error(
+				'Invalid invitation duration',
+				'Choose a whole number of hours between 1 and 720.',
+			);
 			return;
 		}
 		creatingInvite = true;
@@ -64,9 +67,12 @@
 			inviteCode = data.code;
 			inviteFormOpen = false;
 			inviteCodeOpen = true;
-			toasts.success('Invitation created', `Valid for ${hours} ${hours === 1 ? 'hour' : 'hours'}`);
+			toasts.success(
+				'Invitation created',
+				`The code expires in ${hours} ${hours === 1 ? 'hour' : 'hours'}.`,
+			);
 		} catch (error) {
-			toasts.error('Could not create invitation', apiErrorMessage(error));
+			toasts.error('Could not create invitation', apiErrorMessage(error, 'Please try again.'));
 		} finally {
 			creatingInvite = false;
 		}
@@ -76,9 +82,9 @@
 		if (!inviteCode) return;
 		try {
 			await copyText(inviteCode);
-			toasts.success('Invitation code copied');
+			toasts.success('Invitation code copied', 'Share it with the person you want to invite.');
 		} catch {
-			toasts.error('Could not copy invitation code');
+			toasts.error('Could not copy invitation code', 'Select the code and copy it manually.');
 		}
 	}
 
@@ -90,9 +96,12 @@
 				throw new Error(apiErrorMessage(error, 'Could not revoke this invitation.'));
 			}
 			admin.upsertInvitation(data);
-			toasts.success('Invitation revoked', invitation.codeHint);
+			toasts.success(
+				'Invitation revoked',
+				'This invitation can no longer be used to create an account.',
+			);
 		} catch (error) {
-			toasts.error('Could not revoke invitation', apiErrorMessage(error));
+			toasts.error('Could not revoke invitation', apiErrorMessage(error, 'Please try again.'));
 		} finally {
 			revokingInvite = null;
 		}

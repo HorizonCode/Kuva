@@ -7,20 +7,20 @@
 		normalizeHttpOrigin,
 		type InstanceSettingsDTO,
 	} from '@kuva/shared';
-	import { apiErrorMessage, getApi } from '$lib/api';
-	import { auth } from '$lib/auth.svelte';
-	import Button from '$lib/components/Button.svelte';
-	import { Button as UiButton } from '$lib/components/ui/button';
-	import InstanceAppearanceFields from '$lib/components/InstanceAppearanceFields.svelte';
-	import InstanceCopyFields from '$lib/components/InstanceCopyFields.svelte';
-	import InstanceIdentityFields from '$lib/components/InstanceIdentityFields.svelte';
-	import InstanceNetworkFields from '$lib/components/InstanceNetworkFields.svelte';
-	import InstanceShapeFields from '$lib/components/InstanceShapeFields.svelte';
-	import Logo from '$lib/components/Logo.svelte';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import { Separator } from '$lib/components/ui/separator';
-	import { instance, isHexColor } from '$lib/instance.svelte';
+	import { apiErrorMessage, getApi } from '#lib/api.ts';
+	import { auth } from '#lib/auth.svelte.ts';
+	import Button from '#lib/components/Button.svelte';
+	import { Button as UiButton } from '#lib/components/ui/button/index.ts';
+	import InstanceAppearanceFields from '#lib/components/InstanceAppearanceFields.svelte';
+	import InstanceCopyFields from '#lib/components/InstanceCopyFields.svelte';
+	import InstanceIdentityFields from '#lib/components/InstanceIdentityFields.svelte';
+	import InstanceNetworkFields from '#lib/components/InstanceNetworkFields.svelte';
+	import InstanceShapeFields from '#lib/components/InstanceShapeFields.svelte';
+	import Logo from '#lib/components/Logo.svelte';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { Separator } from '#lib/components/ui/separator/index.ts';
+	import { instance, isHexColor } from '#lib/instance.svelte.ts';
 
 	const steps = [
 		{
@@ -85,7 +85,7 @@
 		void (async () => {
 			const user = await auth.init(true);
 			if (user) {
-				await goto('/gallery', { replaceState: true });
+				await goto('/files', { replace: true });
 				return;
 			}
 			const needed = await auth.needsSetup();
@@ -150,7 +150,7 @@
 				throw new Error(apiErrorMessage(requestError, 'Could not save instance settings.'));
 			}
 			instance.apply(data);
-			await goto('/gallery', { replaceState: true });
+			await goto('/files', { replace: true });
 		} catch (cause) {
 			error = apiErrorMessage(cause, 'Could not save instance settings.');
 		} finally {
@@ -165,7 +165,7 @@
 
 	async function skipSettings(): Promise<void> {
 		await instance.load(true).catch(() => {});
-		await goto('/gallery', { replaceState: true });
+		await goto('/files', { replace: true });
 	}
 </script>
 

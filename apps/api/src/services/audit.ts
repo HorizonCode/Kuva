@@ -37,6 +37,7 @@ export interface ListAuditOptions {
 	offset?: number;
 	search?: string;
 	action?: AuditAction;
+	targetId?: string;
 }
 
 export async function listAuditEvents(
@@ -47,6 +48,7 @@ export async function listAuditEvents(
 	const query = options.search?.trim().toLowerCase();
 	const conditions: SQL[] = [];
 	if (options.action) conditions.push(eq(auditEvents.action, options.action));
+	if (options.targetId) conditions.push(eq(auditEvents.targetId, options.targetId));
 	if (query) {
 		const search = or(
 			ilike(auditEvents.actorUsername, `%${query}%`),
@@ -65,7 +67,10 @@ export async function listAuditEvents(
 			.orderBy(desc(auditEvents.createdAt))
 			.limit(limit)
 			.offset(offset),
-		db.select({ count: sql<number>`count(*)::int` }).from(auditEvents).where(where),
+		db
+			.select({ count: sql<number>`count(*)::int` })
+			.from(auditEvents)
+			.where(where),
 	]);
 
 	return {

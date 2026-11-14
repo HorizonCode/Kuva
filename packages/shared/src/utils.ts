@@ -9,16 +9,10 @@ const UNIT_PROMOTION = 1000;
  */
 export function formatBytes(bytes: number, fractionDigits = 1): string {
 	if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-	let exponent = Math.min(
-		Math.floor(Math.log(bytes) / Math.log(1024)),
-		BYTE_UNITS.length - 1,
-	);
+	let exponent = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), BYTE_UNITS.length - 1);
 	let value = bytes / 1024 ** exponent;
 	const displayDigits = exponent === 0 ? 0 : fractionDigits;
-	if (
-		Number(value.toFixed(displayDigits)) >= UNIT_PROMOTION &&
-		exponent < BYTE_UNITS.length - 1
-	) {
+	if (Number(value.toFixed(displayDigits)) >= UNIT_PROMOTION && exponent < BYTE_UNITS.length - 1) {
 		exponent += 1;
 		value /= 1024;
 	}

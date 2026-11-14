@@ -19,11 +19,11 @@
 	},
 	"dependencies": {
 		"@docviewkit/viewer": "^0.2.83",
-		"@lucide/svelte": "^1.69.0"
+		"@lucide/svelte": "catalog:"
 	},
 	"devDependencies": {
-		"svelte": "^5.57.3",
-		"svelte-check": "^4.7.8"
+		"svelte": "catalog:",
+		"svelte-check": "catalog:"
 	},
 	"peerDependencies": {
 		"svelte": "^5.0.0"

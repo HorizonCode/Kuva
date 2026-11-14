@@ -2,14 +2,19 @@
 	import { onDestroy } from 'svelte';
 	import type { InstanceSettingsDTO } from '@kuva/shared';
 	import { Loader2, Search } from '@lucide/svelte';
-	import { apiErrorMessage, getApi } from '$lib/api';
-	import { Badge } from '$lib/components/ui/badge';
-	import { Button } from '$lib/components/ui/button';
-	import { Card, CardContent, CardHeader, CardTitle } from '$lib/components/ui/card';
-	import { Input } from '$lib/components/ui/input';
-	import { Select, SelectContent, SelectItem, SelectTrigger } from '$lib/components/ui/select';
-	import { Separator } from '$lib/components/ui/separator';
-	import { instanceFontStack } from '$lib/instance.svelte';
+	import { apiErrorMessage, getApi } from '#lib/api.ts';
+	import { Badge } from '#lib/components/ui/badge/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Card, CardContent, CardHeader, CardTitle } from '#lib/components/ui/card/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import {
+		Select,
+		SelectContent,
+		SelectItem,
+		SelectTrigger,
+	} from '#lib/components/ui/select/index.ts';
+	import { Separator } from '#lib/components/ui/separator/index.ts';
+	import { instanceFontStack } from '#lib/instance.svelte.ts';
 
 	type Target = 'normal' | 'mono';
 
@@ -188,9 +193,7 @@
 						· {customFont.id}
 					</p>
 				</div>
-				<Button type="button" variant="ghost" size="sm" onclick={removeCustomFont}>
-					Remove
-				</Button>
+				<Button type="button" variant="ghost" size="sm" onclick={removeCustomFont}>Remove</Button>
 			</div>
 			<Separator class="bg-white/[0.055]" />
 		{/if}

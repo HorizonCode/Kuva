@@ -21,6 +21,7 @@ import {
 	uuid,
 	varchar,
 } from 'drizzle-orm/pg-core';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
 export const userRole = pgEnum('user_role', ['admin', 'user']);
 export const uploadStatus = pgEnum('upload_status', [
@@ -161,6 +162,7 @@ export const auditEvents = pgTable(
 		index('audit_events_created_at_idx').on(table.createdAt),
 		index('audit_events_action_idx').on(table.action),
 		index('audit_events_actor_idx').on(table.actorUserId),
+		index('audit_events_target_idx').on(table.targetId),
 	],
 );
 
@@ -208,6 +210,34 @@ export const apiKeys = pgTable(
 	],
 );
 
+/** One public folder link; folders form a user-owned tree via parentId. */
+export const folders = pgTable(
+	'folders',
+	{
+		id: id(),
+		userId: uuid('user_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		parentId: uuid('parent_id').references((): AnyPgColumn => folders.id, {
+			onDelete: 'cascade',
+		}),
+		name: varchar('name', { length: 180 }).notNull(),
+		shortId: varchar('short_id', { length: 12 }).notNull(),
+		favorite: boolean('favorite').notNull().default(false),
+		shareEnabled: boolean('share_enabled').notNull().default(true),
+		passwordHash: text('password_hash'),
+		passwordSalt: text('password_salt'),
+		expiresAt: timestamp('expires_at', { withTimezone: true }),
+		createdAt: createdAt(),
+		updatedAt: updatedAt(),
+	},
+	(table) => [
+		uniqueIndex('folders_short_id_idx').on(table.shortId),
+		index('folders_user_parent_idx').on(table.userId, table.parentId),
+		index('folders_user_name_idx').on(table.userId, table.name),
+	],
+);
+
 export const uploads = pgTable(
 	'uploads',
 	{
@@ -216,7 +246,9 @@ export const uploads = pgTable(
 		userId: uuid('user_id')
 			.notNull()
 			.references(() => users.id, { onDelete: 'cascade' }),
+		folderId: uuid('folder_id').references(() => folders.id, { onDelete: 'set null' }),
 		kind: uploadKind('kind').notNull().default('image'),
+		favorite: boolean('favorite').notNull().default(false),
 		name: varchar('name', { length: 180 }).notNull(),
 		originalName: varchar('original_name', { length: 255 }).notNull(),
 		mimeType: varchar('mime_type', { length: 80 }).notNull(),
@@ -241,6 +273,10 @@ export const uploads = pgTable(
 		shareDisabled: boolean('share_disabled').notNull().default(false),
 		status: uploadStatus('status').notNull().default('processing'),
 		scanStatus: virusScanStatus('scan_status').notNull().default('unscanned'),
+		statusReason: text('status_reason'),
+		failureCode: varchar('failure_code', { length: 48 }),
+		/** Set only while failed/quarantined source bytes are recoverable by an admin. */
+		retainedUntil: timestamp('retained_until', { withTimezone: true }),
 		source: uploadSource('source').notNull().default('api'),
 		deleteTokenHash: text('delete_token_hash').notNull(),
 		passwordHash: text('password_hash'),
@@ -255,14 +291,86 @@ export const uploads = pgTable(
 	(table) => [
 		uniqueIndex('uploads_short_id_idx').on(table.shortId),
 		index('uploads_user_id_idx').on(table.userId),
+		index('uploads_user_folder_idx').on(table.userId, table.folderId),
 		index('uploads_user_created_idx').on(table.userId, table.createdAt),
 		index('uploads_created_at_idx').on(table.createdAt),
 		index('uploads_status_idx').on(table.status),
+		index('uploads_status_updated_idx').on(table.status, table.updatedAt),
+		index('uploads_status_created_idx').on(table.status, table.createdAt),
+		index('uploads_retained_until_idx').on(table.retainedUntil),
 		index('uploads_kind_idx').on(table.kind),
 		index('uploads_expires_at_idx').on(table.expiresAt),
 		index('uploads_user_deleted_idx').on(table.userId, table.deletedAt),
 		index('uploads_tags_idx').using('gin', table.tags),
 	],
+);
+
+/**
+ * Short-lived delete markers for uploads whose rows are gone. They deliberately
+ * have no foreign keys: a tombstone must outlive the upload row and, for account
+ * deletion, the owner so the reconciler can replay a missed delete event. Rows
+ * are bounded by `expires_at` and the configured cleanup row cap.
+ */
+export const uploadDeletionTombstones = pgTable(
+	'upload_deletion_tombstones',
+	{
+		uploadId: uuid('upload_id').primaryKey(),
+		shortId: varchar('short_id', { length: 12 }).notNull(),
+		/** Routing hint only; intentionally not a foreign key to users. */
+		ownerUserId: uuid('owner_user_id'),
+		createdAt: createdAt(),
+		expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+		replayedAt: timestamp('replayed_at', { withTimezone: true }),
+		/** Short lease claimed by one reconciler so replicas do not replay the same batch. */
+		claimedUntil: timestamp('claimed_until', { withTimezone: true }),
+		claimId: varchar('claim_id', { length: 128 }),
+	},
+	(table) => [
+		index('upload_deletion_tombstones_expires_at_idx').on(table.expiresAt),
+		index('upload_deletion_tombstones_pending_idx').on(
+			table.replayedAt,
+			table.claimedUntil,
+			table.createdAt,
+		),
+	],
+);
+
+/**
+ * Durable retry queue for the filesystem side of permanent upload deletion.
+ * The upload row and tombstone are removed in one transaction, but unlink is a
+ * separate effect; this queue survives a crash or transient storage failure.
+ */
+export const uploadFileDeletions = pgTable(
+	'upload_file_deletions',
+	{
+		uploadId: uuid('upload_id').primaryKey(),
+		shortId: varchar('short_id', { length: 12 }).notNull(),
+		extension: varchar('extension', { length: 16 }).notNull(),
+		createdAt: createdAt(),
+		attempts: integer('attempts').notNull().default(0),
+		nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
+		lastError: text('last_error'),
+	},
+	(table) => [index('upload_file_deletions_next_attempt_idx').on(table.nextAttemptAt)],
+);
+
+/** Append-only lifecycle history for an upload, independent of the admin audit log. */
+export const uploadEvents = pgTable(
+	'upload_events',
+	{
+		id: id(),
+		uploadId: uuid('upload_id')
+			.notNull()
+			.references(() => uploads.id, { onDelete: 'cascade' }),
+		event: varchar('event', { length: 32 }).notNull(),
+		status: uploadStatus('status').notNull(),
+		scanStatus: virusScanStatus('scan_status').notNull(),
+		failureCode: varchar('failure_code', { length: 48 }),
+		reason: text('reason'),
+		actorUserId: uuid('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+		createdAt: createdAt(),
+	},
+	(table) => [index('upload_events_upload_created_idx').on(table.uploadId, table.createdAt)],
 );
 
 /** Resumable browser uploads write chunks here before becoming an upload row. */
@@ -273,6 +381,7 @@ export const uploadSessions = pgTable(
 		userId: uuid('user_id')
 			.notNull()
 			.references(() => users.id, { onDelete: 'cascade' }),
+		folderId: uuid('folder_id').references(() => folders.id, { onDelete: 'set null' }),
 		kind: varchar('kind', { length: 8 }).notNull(),
 		originalName: varchar('original_name', { length: 255 }).notNull(),
 		mimeType: varchar('mime_type', { length: 80 }).notNull(),
@@ -367,6 +476,18 @@ export const usersRelations = relations(users, ({ many }) => ({
 	passkeys: many(passkeys),
 	uploads: many(uploads),
 	uploadSessions: many(uploadSessions),
+	folders: many(folders),
+}));
+
+export const foldersRelations = relations(folders, ({ one, many }) => ({
+	user: one(users, { fields: [folders.userId], references: [users.id] }),
+	parent: one(folders, {
+		fields: [folders.parentId],
+		references: [folders.id],
+		relationName: 'folder_parent',
+	}),
+	children: many(folders, { relationName: 'folder_parent' }),
+	uploads: many(uploads),
 }));
 
 export const passkeysRelations = relations(passkeys, ({ one }) => ({
@@ -383,7 +504,14 @@ export const apiKeysRelations = relations(apiKeys, ({ one }) => ({
 
 export const uploadsRelations = relations(uploads, ({ one, many }) => ({
 	user: one(users, { fields: [uploads.userId], references: [users.id] }),
+	folder: one(folders, { fields: [uploads.folderId], references: [folders.id] }),
 	visitors: many(uploadVisitors),
+	events: many(uploadEvents),
+}));
+
+export const uploadEventsRelations = relations(uploadEvents, ({ one }) => ({
+	upload: one(uploads, { fields: [uploadEvents.uploadId], references: [uploads.id] }),
+	actor: one(users, { fields: [uploadEvents.actorUserId], references: [users.id] }),
 }));
 
 export const uploadVisitorsRelations = relations(uploadVisitors, ({ one }) => ({
@@ -400,6 +528,14 @@ export type SessionRow = typeof sessions.$inferSelect;
 export type ApiKeyRow = typeof apiKeys.$inferSelect;
 export type UploadRow = typeof uploads.$inferSelect;
 export type NewUploadRow = typeof uploads.$inferInsert;
+export type UploadEventRow = typeof uploadEvents.$inferSelect;
+export type NewUploadEventRow = typeof uploadEvents.$inferInsert;
+export type UploadDeletionTombstoneRow = typeof uploadDeletionTombstones.$inferSelect;
+export type NewUploadDeletionTombstoneRow = typeof uploadDeletionTombstones.$inferInsert;
+export type UploadFileDeletionRow = typeof uploadFileDeletions.$inferSelect;
+export type NewUploadFileDeletionRow = typeof uploadFileDeletions.$inferInsert;
+export type FolderRow = typeof folders.$inferSelect;
+export type NewFolderRow = typeof folders.$inferInsert;
 export type UploadSessionRow = typeof uploadSessions.$inferSelect;
 export type UploadVisitorRow = typeof uploadVisitors.$inferSelect;
 export type InstanceSettingsRow = typeof instanceSettings.$inferSelect;

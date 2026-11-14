@@ -25,16 +25,16 @@
 		"@kuva/realtime": "workspace:*",
 		"@kuva/shared": "workspace:*",
 		"@simplewebauthn/server": "^14.1.0",
-		"@sinclair/typebox": "^0.34.52",
-		"drizzle-orm": "^0.45.4",
+		"@sinclair/typebox": "catalog:",
+		"drizzle-orm": "catalog:",
 		"elysia": "^1.4.31",
 		"libarchive-wasm": "1.2.0",
 		"nanoid": "^6.0.2",
-		"postgres": "^4.0.0",
+		"postgres": "catalog:",
 		"sharp": "^0.35.5"
 	},
 	"devDependencies": {
-		"@types/bun": "^1.4.4",
+		"@types/bun": "catalog:",
 		"drizzle-kit": "^0.31.11"
 	}
 }

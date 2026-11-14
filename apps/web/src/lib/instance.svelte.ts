@@ -21,7 +21,8 @@ const FONT_STACKS: Record<Exclude<InstanceFont | InstanceMonoFont, 'custom'>, st
 	system: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
 	mono: "'Space Mono', 'SF Mono', ui-monospace, Menlo, monospace",
 	systemMono: "'SF Mono', ui-monospace, Menlo, Monaco, Consolas, 'Liberation Mono', monospace",
-	serif: "'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Georgia, 'Times New Roman', serif",
+	serif:
+		"'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Georgia, 'Times New Roman', serif",
 };
 
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;

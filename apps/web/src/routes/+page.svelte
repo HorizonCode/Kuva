@@ -18,17 +18,17 @@
 		Type,
 		Zap,
 	} from '@lucide/svelte';
-	import { auth } from '$lib/auth.svelte';
-	import Logo from '$lib/components/Logo.svelte';
-	import { Button as UiButton } from '$lib/components/ui/button';
-	import { instance } from '$lib/instance.svelte';
+	import { auth } from '#lib/auth.svelte.ts';
+	import Logo from '#lib/components/Logo.svelte';
+	import { Button as UiButton } from '#lib/components/ui/button/index.ts';
+	import { instance } from '#lib/instance.svelte.ts';
 
 	let needsSetup = $state(false);
 	const brand = $derived(instance.settings);
 	const socialImage = $derived(`${brand.publicUrl ?? page.url.origin}/og-card.png`);
-	let startHref = $derived(auth.signedIn ? '/gallery' : needsSetup ? '/setup' : '/login');
+	let startHref = $derived(auth.signedIn ? '/files' : needsSetup ? '/setup' : '/login');
 	let actionLabel = $derived(
-		auth.signedIn ? 'Open your gallery' : needsSetup ? 'Set up this instance' : 'Sign in to upload',
+		auth.signedIn ? 'Open your files' : needsSetup ? 'Set up this instance' : 'Sign in to upload',
 	);
 
 	onMount(() => {
@@ -114,7 +114,7 @@
 		>
 			<Logo size={30} />
 			<UiButton href={startHref} size="sm">
-				{auth.signedIn ? 'Open gallery' : needsSetup ? 'Set up instance' : 'Sign in'}
+				{auth.signedIn ? 'Open files' : needsSetup ? 'Set up instance' : 'Sign in'}
 				<ArrowRight class="size-3.5" aria-hidden="true" />
 			</UiButton>
 		</div>

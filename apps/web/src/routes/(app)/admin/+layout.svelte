@@ -16,15 +16,16 @@
 	} from '@lucide/svelte';
 	import { formatBytes, relativeTime } from '@kuva/shared';
 	import type { Snippet } from 'svelte';
-	import { auth } from '$lib/auth.svelte';
-	import MorphText from '$lib/components/MorphText.svelte';
-	import PageHeader from '$lib/components/PageHeader.svelte';
-	import { Button as UiButton } from '$lib/components/ui/button';
-	import { admin } from '$lib/realtime/admin.svelte';
-	import { instance } from '$lib/instance.svelte';
+	import { auth } from '#lib/auth.svelte.ts';
+	import MorphText from '#lib/components/MorphText.svelte';
+	import PageHeader from '#lib/components/PageHeader.svelte';
+	import { Button as UiButton } from '#lib/components/ui/button/index.ts';
+	import { admin } from '#lib/realtime/admin.svelte.ts';
+	import { instance } from '#lib/instance.svelte.ts';
 
 	let { children }: { children: Snippet } = $props();
 
+	let sectionNav = $state<HTMLElement | null>(null);
 	const pathname = $derived(page.url.pathname);
 	const activeInviteCount = $derived(
 		admin.invitationsLoaded
@@ -54,7 +55,7 @@
 			href: '/admin/activity',
 			label: 'Activity',
 			icon: Activity,
-			count: admin.activityLoaded ? admin.activityTotal : null,
+			count: admin.activityLoaded ? admin.activityActiveTotal : null,
 		},
 		{ href: '/admin/security', label: 'Security', icon: ShieldCheck, count: null },
 		{ href: '/admin/system', label: 'System', icon: Server, count: null },
@@ -80,6 +81,34 @@
 			? pathname === '/admin'
 			: pathname === href || pathname.startsWith(`${href}/`);
 	}
+
+	$effect(() => {
+		const nav = sectionNav;
+		if (!nav) return;
+
+		const revealActive = () => {
+			if (nav.scrollWidth <= nav.clientWidth) return;
+			const active = [...nav.querySelectorAll<HTMLAnchorElement>('a')].find((link) =>
+				isActive(link.getAttribute('href') ?? ''),
+			);
+			if (!active) return;
+
+			const navRect = nav.getBoundingClientRect();
+			const activeRect = active.getBoundingClientRect();
+			if (activeRect.left >= navRect.left && activeRect.right <= navRect.right) return;
+
+			nav.scrollLeft +=
+				activeRect.left < navRect.left
+					? activeRect.left - navRect.left - 8
+					: activeRect.right - navRect.right + 8;
+		};
+
+		revealActive();
+		const observer = new ResizeObserver(revealActive);
+		observer.observe(nav);
+		nav.querySelectorAll('a').forEach((link) => observer.observe(link));
+		return () => observer.disconnect();
+	});
 
 	onMount(() => {
 		if (auth.isAdmin) {
@@ -110,7 +139,7 @@
 				This area is only available to {instance.settings.name} administrators. Ask an admin if you need
 				access.
 			</p>
-			<UiButton variant="secondary" href="/gallery" class="mt-5">Back to gallery</UiButton>
+			<UiButton variant="secondary" href="/files" class="mt-5">Back to files</UiButton>
 		</div>
 	</div>
 {:else}
@@ -122,6 +151,7 @@
 		/>
 
 		<nav
+			bind:this={sectionNav}
 			class="segmented hide-scrollbar flex max-w-full overflow-x-auto"
 			aria-label="Admin sections"
 		>

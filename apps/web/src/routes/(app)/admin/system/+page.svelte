@@ -11,15 +11,17 @@
 		Lock,
 		RefreshCw,
 		Server,
+		ShieldAlert,
+		Trash2,
 		Upload,
 	} from '@lucide/svelte';
 	import { UPLOAD_SOURCE_LABELS, formatBytes, relativeTime } from '@kuva/shared';
-	import { uploadKindMeta, uploadStatusMeta } from '$lib/admin-meta';
-	import Button from '$lib/components/Button.svelte';
-	import MorphText from '$lib/components/MorphText.svelte';
-	import { admin } from '$lib/realtime/admin.svelte';
-	import { realtime } from '$lib/realtime/client.svelte';
-	import { cn } from '$lib/utils';
+	import { uploadKindMeta, uploadStatusMeta } from '#lib/admin-meta.ts';
+	import Button from '#lib/components/Button.svelte';
+	import MorphText from '#lib/components/MorphText.svelte';
+	import { admin } from '#lib/realtime/admin.svelte.ts';
+	import { realtime } from '#lib/realtime/client.svelte.ts';
+	import { cn } from '#lib/utils.ts';
 
 	const system = $derived(admin.system);
 	const stats = $derived(admin.stats);
@@ -117,11 +119,15 @@
 		totalQuota > 0 ? Math.min(100, (totalStorage / totalQuota) * 100) : 0,
 	);
 	const metrics = $derived([
-		{ label: 'Uploads', value: totalUploads, icon: Upload },
+		{ label: 'Active uploads', value: system?.activeUploads ?? 0, icon: Upload },
 		{ label: 'Views', value: system?.totalViews ?? 0, icon: Eye },
 		{ label: 'Protected', value: system?.protectedUploads ?? 0, icon: Lock },
 		{ label: 'Expiring', value: system?.expiringUploads ?? 0, icon: Clock },
 	]);
+	const processing = $derived(system?.processingHealth ?? null);
+	const processingIssues = $derived(
+		(processing?.staleProcessing ?? 0) > 0 || (processing?.failedLast24h ?? 0) > 0,
+	);
 
 	const disk = $derived(system?.disk ?? null);
 	const lowSpaceThreshold = $derived(system?.lowSpaceThresholdPercent ?? 90);
@@ -248,7 +254,11 @@
 	const storageNeedsAttention = $derived(
 		!disk || !disk.writable || lowSpace || smart?.status === 'failing',
 	);
-	const issueCount = $derived(serviceIssueCount + (storageNeedsAttention ? 1 : 0));
+	const issueCount = $derived(
+		serviceIssueCount +
+			(storageNeedsAttention ? 1 : 0) +
+			((system?.processingHealth.staleProcessing ?? 0) > 0 ? 1 : 0),
+	);
 	const overallOk = $derived(issueCount === 0);
 	const overallDetail = $derived(
 		overallOk
@@ -337,6 +347,18 @@
 					<p class="text-overlay0 mt-4 font-mono text-[9px]">
 						Snapshot {relativeTime(system.generatedAt)}
 					</p>
+					{#if stats}
+						<p class="text-overlay0 mt-2 font-mono text-[9px] leading-4">
+							Deletions: {stats.pendingDeletionTombstones} pending
+							{#if stats.oldestPendingDeletionAt}
+								· oldest {relativeTime(stats.oldestPendingDeletionAt)}
+							{/if}
+							· {stats.pendingFileDeletions} file cleanup queued
+							{#if stats.failedFileDeletions > 0}
+								· {stats.failedFileDeletions} failing
+							{/if}
+						</p>
+					{/if}
 				</div>
 
 				<div class="grid grid-cols-2">
@@ -396,6 +418,28 @@
 						</p>
 					</div>
 				{/each}
+			</div>
+			<div
+				class="text-overlay0 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-white/[0.055] px-4 py-2.5 text-[9px] sm:px-5"
+			>
+				<span class="inline-flex items-center gap-1.5">
+					<Upload class="size-3" aria-hidden="true" />
+					Active uploads
+					<span class="text-subtext0 font-semibold tabular-nums">{system.activeUploads}</span>
+				</span>
+				<span class="inline-flex items-center gap-1.5">
+					<Trash2 class="size-3" aria-hidden="true" />
+					Trash
+					<span class="text-subtext0 font-semibold tabular-nums">{system.trashedUploads}</span>
+				</span>
+				<a
+					href="/admin/activity?attention=1"
+					class="text-yellow inline-flex items-center gap-1.5 hover:underline"
+				>
+					<ShieldAlert class="size-3" aria-hidden="true" />
+					Needs attention
+					<span class="font-semibold tabular-nums">{system.attentionCount}</span>
+				</a>
 			</div>
 		</section>
 
@@ -586,9 +630,12 @@
 					</div>
 
 					<div class="mt-4 flex flex-wrap items-center gap-1.5">
-						<span class="text-overlay0 mr-auto text-[9px]">Upload state · {statusTotal}</span>
+						<span class="text-overlay0 mr-auto text-[9px]"
+							>Upload state · all rows · {statusTotal}</span
+						>
 						{#each statuses as status (status.status)}
-							<span
+							<a
+								href={`/admin/activity?status=${status.status}&deleted=all`}
 								class={cn(
 									'inline-flex items-center rounded-full border px-1.5 py-0.5 text-[8px] font-semibold tracking-wide uppercase',
 									uploadStatusMeta[status.status].chipClass,
@@ -596,11 +643,75 @@
 							>
 								{uploadStatusMeta[status.status].label}
 								<span class="ml-1 opacity-70">{status.count}</span>
-							</span>
+							</a>
 						{/each}
 					</div>
 				</div>
 			</div>
+		</section>
+
+		<section
+			class={cn('card mt-4 overflow-hidden', processingIssues && 'border-yellow/20')}
+			aria-labelledby="processing-title"
+		>
+			<div
+				class="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.055] p-4 sm:p-5"
+			>
+				<div class="flex items-start gap-3">
+					<span
+						class={cn(
+							'grid size-9 shrink-0 place-items-center rounded-xl border',
+							processingIssues
+								? 'border-yellow/20 bg-yellow/[0.06] text-yellow'
+								: 'border-green/20 bg-green/[0.06] text-green',
+						)}
+					>
+						<AlertTriangle class="size-4" aria-hidden="true" />
+					</span>
+					<div>
+						<h3 id="processing-title" class="text-[13px] font-semibold tracking-[-0.02em]">
+							Processing health
+						</h3>
+						<p class="text-overlay0 mt-1 text-[10.5px] leading-5">
+							Uploads currently in the queue and recent terminal outcomes.
+						</p>
+					</div>
+				</div>
+				<a
+					href="/admin/activity?status=failed"
+					class="text-overlay0 hover:text-text inline-flex items-center gap-1.5 text-[10px] font-medium"
+				>
+					Review failures
+					<ArrowRight class="size-3" aria-hidden="true" />
+				</a>
+			</div>
+			<div class="grid grid-cols-2 lg:grid-cols-4">
+				{#each [{ label: 'Processing', value: processing?.processing ?? 0, tone: 'text-text' }, { label: 'Stale > 30m', value: processing?.staleProcessing ?? 0, tone: (processing?.staleProcessing ?? 0) > 0 ? 'text-yellow' : 'text-text' }, { label: 'Failed · 24h', value: processing?.failedLast24h ?? 0, tone: (processing?.failedLast24h ?? 0) > 0 ? 'text-red' : 'text-text' }, { label: 'Quarantined · 24h', value: processing?.quarantinedLast24h ?? 0, tone: (processing?.quarantinedLast24h ?? 0) > 0 ? 'text-red' : 'text-text' }] as item, index (item.label)}
+					<div
+						class={cn(
+							'p-4 sm:px-5',
+							index % 2 === 1 && 'border-l border-white/[0.055]',
+							index >= 2 && 'border-t border-white/[0.055] lg:border-t-0',
+							index > 0 && 'lg:border-l lg:border-white/[0.055]',
+						)}
+					>
+						<p class="stat-label">{item.label}</p>
+						<p
+							class={cn(
+								'mt-2 text-[23px] leading-none font-semibold tracking-[-0.045em] tabular-nums',
+								item.tone,
+							)}
+						>
+							<MorphText text={String(item.value)} />
+						</p>
+					</div>
+				{/each}
+			</div>
+			{#if processing?.oldestProcessingAt}
+				<p class="text-overlay0 border-t border-white/[0.055] px-4 py-2.5 text-[9px] sm:px-5">
+					Oldest processing upload started {relativeTime(processing.oldestProcessingAt)}.
+				</p>
+			{/if}
 		</section>
 
 		<div class="mt-4 grid gap-4 xl:grid-cols-[0.9fr_1.1fr]">

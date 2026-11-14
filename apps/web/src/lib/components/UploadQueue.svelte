@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { Check, Copy, ExternalLink, FileImage, RotateCcw, Settings2, X } from '@lucide/svelte';
 	import { formatBytes, type UploadDTO } from '@kuva/shared';
-	import { fileTypeMeta } from '$lib/file-icons';
-	import { gallery, type UploadTask } from '$lib/realtime/gallery.svelte';
-	import { viewerPath } from '$lib/upload-links';
-	import { cn } from '$lib/utils';
-	import MorphText from '$lib/components/MorphText.svelte';
-	import { Progress } from '$lib/components/ui/progress';
+	import { fileTypeMeta } from '#lib/file-icons.ts';
+	import { gallery, type UploadTask } from '#lib/realtime/gallery.svelte.ts';
+	import { viewerPath } from '#lib/upload-links.ts';
+	import { cn } from '#lib/utils.ts';
+	import MorphText from '#lib/components/MorphText.svelte';
+	import { Progress } from '#lib/components/ui/progress/index.ts';
 	import ProgressRing from './ProgressRing.svelte';
 
 	let { onmanageshare }: { onmanageshare?: (upload: UploadDTO) => void } = $props();

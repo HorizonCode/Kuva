@@ -130,7 +130,11 @@ function assertPasskeyRate(
 	const limit = deps.limiter.check(`passkey:${key}`, 30, 5 * 60_000);
 	if (!limit.allowed) {
 		set.headers['retry-after'] = String(limit.retryAfterSeconds);
-		throw new ApiError(429, 'Too many passkey attempts. Please wait a few minutes.', 'rate_limited');
+		throw new ApiError(
+			429,
+			'Too many passkey attempts. Please wait a few minutes.',
+			'rate_limited',
+		);
 	}
 }
 const captchaPurposeSchema = t.Union([
@@ -307,7 +311,9 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
 						targetType: 'user',
 						targetId: user?.id ?? null,
 						targetLabel: username,
-						metadata: { reason: !user ? 'unknown_user' : user.disabled ? 'disabled' : 'bad_password' },
+						metadata: {
+							reason: !user ? 'unknown_user' : user.disabled ? 'disabled' : 'bad_password',
+						},
 						request,
 					});
 					throw unauthorized('Incorrect username or password.');
@@ -316,7 +322,12 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
 				if (user.twoFactorEnabledAt) {
 					await db
 						.delete(twoFactorChallenges)
-						.where(and(eq(twoFactorChallenges.userId, user.id), lt(twoFactorChallenges.expiresAt, new Date())));
+						.where(
+							and(
+								eq(twoFactorChallenges.userId, user.id),
+								lt(twoFactorChallenges.expiresAt, new Date()),
+							),
+						);
 					const challengeToken = randomToken(32);
 					const expiresAt = new Date(Date.now() + TWO_FACTOR_CHALLENGE_TTL_MS);
 					await db.insert(twoFactorChallenges).values({
@@ -371,11 +382,7 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
 					throw unauthorized('Too many authentication attempts. Sign in again.');
 				}
 
-				const [user] = await db
-					.select()
-					.from(users)
-					.where(eq(users.id, challenge.userId))
-					.limit(1);
+				const [user] = await db.select().from(users).where(eq(users.id, challenge.userId)).limit(1);
 				if (!user || user.disabled || !user.twoFactorEnabledAt || !user.twoFactorSecret) {
 					throw unauthorized('This account can no longer complete two-factor authentication.');
 				}
@@ -426,7 +433,9 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
 				const [claimed] = await db
 					.update(twoFactorChallenges)
 					.set({ consumedAt: new Date() })
-					.where(and(eq(twoFactorChallenges.id, challenge.id), isNull(twoFactorChallenges.consumedAt)))
+					.where(
+						and(eq(twoFactorChallenges.id, challenge.id), isNull(twoFactorChallenges.consumedAt)),
+					)
 					.returning({ id: twoFactorChallenges.id });
 				if (!claimed) {
 					throw unauthorized('This sign-in challenge was already used. Sign in again.');
@@ -520,9 +529,7 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
 						.where(eq(users.id, user.id))
 						.returning();
 					if (!row) throw new Error('Could not enable two-factor authentication');
-					await tx
-						.delete(twoFactorRecoveryCodes)
-						.where(eq(twoFactorRecoveryCodes.userId, user.id));
+					await tx.delete(twoFactorRecoveryCodes).where(eq(twoFactorRecoveryCodes.userId, user.id));
 					await tx.insert(twoFactorRecoveryCodes).values(
 						recoveryCodes.map((code) => ({
 							userId: user.id,
@@ -669,7 +676,11 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
 					)
 					.limit(1);
 				if (!challenge) {
-					throw new ApiError(422, 'This passkey setup expired. Start again.', 'passkey_challenge_expired');
+					throw new ApiError(
+						422,
+						'This passkey setup expired. Start again.',
+						'passkey_challenge_expired',
+					);
 				}
 
 				const response = body.response as RegistrationResponseJSON;
@@ -684,21 +695,24 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
 						requireUserVerification: true,
 					});
 				} catch {
-					throw new ApiError(422, 'This passkey could not be verified.', 'passkey_verification_failed');
+					throw new ApiError(
+						422,
+						'This passkey could not be verified.',
+						'passkey_verification_failed',
+					);
 				}
 				if (!verification.verified) {
-					throw new ApiError(422, 'This passkey could not be verified.', 'passkey_verification_failed');
+					throw new ApiError(
+						422,
+						'This passkey could not be verified.',
+						'passkey_verification_failed',
+					);
 				}
 
 				const [claimed] = await db
 					.update(passkeyChallenges)
 					.set({ consumedAt: new Date() })
-					.where(
-						and(
-							eq(passkeyChallenges.id, challenge.id),
-							isNull(passkeyChallenges.consumedAt),
-						),
-					)
+					.where(and(eq(passkeyChallenges.id, challenge.id), isNull(passkeyChallenges.consumedAt)))
 					.returning({ id: passkeyChallenges.id });
 				if (!claimed) {
 					throw new ApiError(422, 'This passkey setup was already used.', 'passkey_challenge_used');
@@ -812,7 +826,11 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
 					)
 					.limit(1);
 				if (!challenge) {
-					throw new ApiError(401, 'This sign-in attempt expired. Try again.', 'passkey_challenge_expired');
+					throw new ApiError(
+						401,
+						'This sign-in attempt expired. Try again.',
+						'passkey_challenge_expired',
+					);
 				}
 				const [credential] = await db
 					.select()
@@ -848,24 +866,31 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
 						requireUserVerification: true,
 					});
 				} catch {
-					throw new ApiError(401, 'That passkey could not be verified.', 'passkey_verification_failed');
+					throw new ApiError(
+						401,
+						'That passkey could not be verified.',
+						'passkey_verification_failed',
+					);
 				}
 				if (!verification.verified) {
-					throw new ApiError(401, 'That passkey could not be verified.', 'passkey_verification_failed');
+					throw new ApiError(
+						401,
+						'That passkey could not be verified.',
+						'passkey_verification_failed',
+					);
 				}
 
 				const [claimed] = await db
 					.update(passkeyChallenges)
 					.set({ consumedAt: new Date() })
-					.where(
-						and(
-							eq(passkeyChallenges.id, challenge.id),
-							isNull(passkeyChallenges.consumedAt),
-						),
-					)
+					.where(and(eq(passkeyChallenges.id, challenge.id), isNull(passkeyChallenges.consumedAt)))
 					.returning({ id: passkeyChallenges.id });
 				if (!claimed) {
-					throw new ApiError(401, 'This sign-in attempt was already used.', 'passkey_challenge_used');
+					throw new ApiError(
+						401,
+						'This sign-in attempt was already used.',
+						'passkey_challenge_used',
+					);
 				}
 
 				await db

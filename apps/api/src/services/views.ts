@@ -60,13 +60,12 @@ export class ViewCounter {
 	private broadcast(uploadId: string, entry: ViewEntry): void {
 		if (entry.pending === 0 && entry.baseViews === 0) return;
 		entry.lastBroadcastAt = Date.now();
-		void this.hub.publishToUser(
-			entry.ownerId,
-			createEvent('upload.views', {
-				id: uploadId,
-				views: entry.baseViews + entry.pending,
-			}),
-		);
+		const event = createEvent('upload.views', {
+			id: uploadId,
+			views: entry.baseViews + entry.pending,
+		});
+		void this.hub.publishToUser(entry.ownerId, event);
+		void this.hub.publishToAdmins(event);
 	}
 
 	async flush(): Promise<void> {

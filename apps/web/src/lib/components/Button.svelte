@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { Loader2 } from '@lucide/svelte';
 	import type { Snippet } from 'svelte';
-	import { Button as ShadButton } from '$lib/components/ui/button';
+	import { Button as ShadButton } from '#lib/components/ui/button/index.ts';
 
 	let {
 		variant = 'primary',

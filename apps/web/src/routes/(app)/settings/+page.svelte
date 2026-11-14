@@ -4,8 +4,11 @@
 	import {
 		AlertTriangle,
 		Check,
+		ChevronDown,
+		ChevronRight,
 		Copy,
 		Download,
+		Folder,
 		KeyRound,
 		Laptop,
 		LogOut,
@@ -26,29 +29,31 @@
 		type ApiKeyCreateResponse,
 		type ApiKeyDTO,
 		type ApiKeyScope,
+		type FolderDTO,
 		type SessionDTO,
 		type SharexConfig,
 		type SharexType,
 	} from '@kuva/shared';
-	import { apiErrorMessage, getApi, getApiBaseUrl } from '$lib/api';
-	import { auth } from '$lib/auth.svelte';
-	import Button from '$lib/components/Button.svelte';
-	import MorphText from '$lib/components/MorphText.svelte';
-	import { Button as UiButton } from '$lib/components/ui/button';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
-	import PageHeader from '$lib/components/PageHeader.svelte';
-	import PasskeyPanel from '$lib/components/PasskeyPanel.svelte';
-	import Sheet from '$lib/components/Sheet.svelte';
-	import TwoFactorPanel from '$lib/components/TwoFactorPanel.svelte';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import QuotaBar from '$lib/components/QuotaBar.svelte';
-	import { gallery } from '$lib/realtime/gallery.svelte';
-	import { realtime } from '$lib/realtime/client.svelte';
-	import { toasts } from '$lib/toasts.svelte';
-	import { cn, copyText, downloadTextFile } from '$lib/utils';
-	import { instance } from '$lib/instance.svelte';
+	import { apiErrorMessage, getApi, getApiBaseUrl } from '#lib/api.ts';
+	import { auth } from '#lib/auth.svelte.ts';
+	import Button from '#lib/components/Button.svelte';
+	import MorphText from '#lib/components/MorphText.svelte';
+	import { Button as UiButton } from '#lib/components/ui/button/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+	import PageHeader from '#lib/components/PageHeader.svelte';
+	import PasskeyPanel from '#lib/components/PasskeyPanel.svelte';
+	import Sheet from '#lib/components/Sheet.svelte';
+	import TwoFactorPanel from '#lib/components/TwoFactorPanel.svelte';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import QuotaBar from '#lib/components/QuotaBar.svelte';
+	import { gallery } from '#lib/realtime/gallery.svelte.ts';
+	import { realtime } from '#lib/realtime/client.svelte.ts';
+	import { toasts } from '#lib/toasts.svelte.ts';
+	import { cn, copyText, downloadTextFile } from '#lib/utils.ts';
+	import { instance } from '#lib/instance.svelte.ts';
 
 	type TabId = 'overview' | 'security' | 'keys' | 'sessions' | 'sharex';
 	type KeyExpiry = 'never' | '30' | '90' | '365';
@@ -116,6 +121,12 @@
 		sharex: {},
 		xerahs: {},
 	});
+	let uploaderFolders = $state<FolderDTO[]>([]);
+	let uploaderFoldersLoading = $state(true);
+	let uploaderFoldersError = $state<string | null>(null);
+	let sharexFolderValue = $state('root');
+	let sharexFolderOpen = $state(false);
+	let sharexFolderBrowse = $state('root');
 	let generatingSharex = $state(false);
 
 	const currentSessions = $derived(sessions.filter((session) => !session.current));
@@ -133,11 +144,60 @@
 	const maskedSharex = $derived(
 		prettySharex.replace(/("X-API-Key"\s*:\s*")[^"]+"/, '$1kuva_••••••••••••"'),
 	);
+	const sharexFolderOptions = $derived.by(() => {
+		const byId = new Map(uploaderFolders.map((folder) => [folder.id, folder]));
+		return uploaderFolders
+			.map((folder) => {
+				const names: string[] = [];
+				const seen: string[] = [];
+				let current: FolderDTO | undefined = folder;
+				while (current && !seen.includes(current.id)) {
+					seen.push(current.id);
+					names.unshift(current.name);
+					current = current.parentId ? byId.get(current.parentId) : undefined;
+				}
+				return { value: folder.id, label: names.join(' / ') };
+			})
+			.sort((a, b) => a.label.localeCompare(b.label));
+	});
+	const sharexFolderLabel = $derived(
+		sharexFolderValue === 'root'
+			? 'All files'
+			: (sharexFolderOptions.find((option) => option.value === sharexFolderValue)?.label ??
+					'All files'),
+	);
+	const uploaderFoldersById = $derived(
+		new Map(uploaderFolders.map((folder) => [folder.id, folder])),
+	);
+	const sharexBrowsePath = $derived.by(() => {
+		const path: FolderDTO[] = [];
+		const seen: string[] = [];
+		let current =
+			sharexFolderBrowse === 'root' ? undefined : uploaderFoldersById.get(sharexFolderBrowse);
+		while (current && !seen.includes(current.id)) {
+			seen.push(current.id);
+			path.unshift(current);
+			current = current.parentId ? uploaderFoldersById.get(current.parentId) : undefined;
+		}
+		return path;
+	});
+	const sharexBrowseBreadcrumbs = $derived([
+		{ id: 'root', name: 'All files' },
+		...sharexBrowsePath.map((folder) => ({ id: folder.id, name: folder.name })),
+	]);
+	const sharexBrowseLabel = $derived(sharexBrowsePath.at(-1)?.name ?? 'All files');
+	const sharexBrowseChildren = $derived.by(() => {
+		const parentId = sharexFolderBrowse === 'root' ? null : sharexFolderBrowse;
+		return uploaderFolders
+			.filter((folder) => folder.parentId === parentId)
+			.sort((a, b) => a.name.localeCompare(b.name));
+	});
 
 	onMount(() => {
 		syncTabFromHash();
 		void loadKeys();
 		void loadSessions();
+		void loadUploaderFolders();
 		const off = realtime.onAny((event) => {
 			if (event.type === 'apikey.created') {
 				apiKeys = [
@@ -153,7 +213,9 @@
 		return off;
 	});
 
-	afterNavigate(() => {
+	afterNavigate(({ shallow, type }) => {
+		if (shallow && type === 'goto') return;
+
 		syncTabFromHash();
 	});
 
@@ -198,6 +260,45 @@
 		}
 	}
 
+	async function loadUploaderFolders(): Promise<void> {
+		uploaderFoldersLoading = true;
+		uploaderFoldersError = null;
+		try {
+			const { data, error } = await getApi().api.folders.get();
+			if (error || !data) {
+				uploaderFoldersError = apiErrorMessage(error, 'Could not load your folders.');
+				return;
+			}
+			uploaderFolders = data.folders;
+			if (
+				sharexFolderValue !== 'root' &&
+				!data.folders.some((folder) => folder.id === sharexFolderValue)
+			) {
+				sharexFolderValue = 'root';
+			}
+			if (
+				sharexFolderBrowse !== 'root' &&
+				!data.folders.some((folder) => folder.id === sharexFolderBrowse)
+			) {
+				sharexFolderBrowse = 'root';
+			}
+		} catch (error) {
+			uploaderFoldersError = apiErrorMessage(error, 'Could not load your folders.');
+		} finally {
+			uploaderFoldersLoading = false;
+		}
+	}
+
+	function openSharexFolderChooser(): void {
+		sharexFolderBrowse = uploaderFoldersById.has(sharexFolderValue) ? sharexFolderValue : 'root';
+		sharexFolderOpen = true;
+	}
+
+	function chooseSharexFolder(): void {
+		sharexFolderValue = sharexFolderBrowse;
+		sharexFolderOpen = false;
+	}
+
 	async function loadSessions(): Promise<void> {
 		sessionsLoading = true;
 		sessionsError = null;
@@ -232,8 +333,10 @@
 					expiresInDays: keyExpiry === 'never' ? undefined : Number(keyExpiry),
 				}),
 			});
+
 			const data = (await response.json().catch(() => null)) as
 				ApiKeyCreateResponse | { message?: string } | null;
+
 			if (!response.ok || !data || !('apiKey' in data)) {
 				throw new Error(data && 'message' in data ? data.message : 'Could not create an API key.');
 			}
@@ -245,9 +348,9 @@
 			keyName = 'Personal key';
 			keyScopes = [...API_KEY_SCOPES];
 			keyExpiry = 'never';
-			toasts.success('API key created', 'Copy the secret now — it is shown only once.');
+			toasts.success('API key created', 'Copy the secret now. It will not be shown again.');
 		} catch (error) {
-			toasts.error('Could not create API key', apiErrorMessage(error));
+			toasts.error('Could not create API key', apiErrorMessage(error, 'Please try again.'));
 		} finally {
 			creatingKey = false;
 		}
@@ -282,7 +385,7 @@
 				'Password changed',
 				data.revoked > 0
 					? `${data.revoked} other ${data.revoked === 1 ? 'session was' : 'sessions were'} signed out.`
-					: 'You stay signed in on this device.',
+					: 'You are still signed in on this device.',
 			);
 		} catch (error) {
 			passwordError = apiErrorMessage(error, 'Could not change your password.');
@@ -299,10 +402,10 @@
 			const { error } = await getApi().api.keys({ id: target.id }).delete();
 			if (error) throw new Error(apiErrorMessage(error, 'Could not revoke this key.'));
 			apiKeys = apiKeys.filter((key) => key.id !== target.id);
-			toasts.success('API key revoked', target.name);
+			toasts.success('API key revoked', `${target.name} can no longer access your account.`);
 			revokeKeyTarget = null;
 		} catch (error) {
-			toasts.error('Could not revoke API key', apiErrorMessage(error));
+			toasts.error('Could not revoke API key', apiErrorMessage(error, 'Please try again.'));
 		} finally {
 			revokingKey = false;
 		}
@@ -320,10 +423,10 @@
 			const { error } = await getApi().api.auth.sessions({ id: revokeSessionTarget.id }).delete();
 			if (error) throw new Error(apiErrorMessage(error, 'Could not revoke this session.'));
 			sessions = sessions.filter((session) => session.id !== revokeSessionTarget?.id);
-			toasts.success('Session signed out');
+			toasts.success('Session signed out', 'That session can no longer access your account.');
 			revokeSessionTarget = null;
 		} catch (error) {
-			toasts.error('Could not revoke session', apiErrorMessage(error));
+			toasts.error('Could not revoke session', apiErrorMessage(error, 'Please try again.'));
 		} finally {
 			revokingSession = false;
 		}
@@ -338,12 +441,16 @@
 			sessions = sessions.filter((session) => session.current);
 			signOutAllOpen = false;
 			toasts.success(
+				data.revoked > 0 ? 'Other sessions signed out' : 'No other sessions',
 				data.revoked > 0
-					? `${data.revoked} other ${data.revoked === 1 ? 'session' : 'sessions'} signed out`
-					: 'No other sessions were active',
+					? `${data.revoked} other ${data.revoked === 1 ? 'session' : 'sessions'} no longer ${data.revoked === 1 ? 'has' : 'have'} access.`
+					: 'You are the only active session.',
 			);
 		} catch (error) {
-			toasts.error('Could not sign out other sessions', apiErrorMessage(error));
+			toasts.error(
+				'Could not sign out other sessions',
+				apiErrorMessage(error, 'Please try again.'),
+			);
 		} finally {
 			signingOutAll = false;
 		}
@@ -356,13 +463,14 @@
 	async function generateSharex(): Promise<void> {
 		const type = activeSharexType;
 		const client = activeUploaderClient;
+		const folderId = sharexFolderValue === 'root' ? undefined : sharexFolderValue;
 		const label = uploaderLabel;
 		generatingSharex = true;
 		try {
 			const { data, error } =
 				client === 'xerahs'
-					? await getApi().api.xerahs.post({ type })
-					: await getApi().api.sharex.post({ type });
+					? await getApi().api.xerahs.post({ type, folderId })
+					: await getApi().api.sharex.post({ type, folderId });
 			if (error || !data)
 				throw new Error(apiErrorMessage(error, 'Could not generate an uploader config.'));
 			sharexConfigs = {
@@ -374,11 +482,14 @@
 			};
 			await loadKeys();
 			toasts.success(
-				`${label} ${sharexTypeLabel(data.type)} config ready`,
-				`Download the .sxcu and import it into ${label}.`,
+				'Uploader config ready',
+				`Your ${label} ${sharexTypeLabel(data.type)} configuration is ready. Download it and import it into ${label}.`,
 			);
 		} catch (error) {
-			toasts.error('Could not generate uploader config', apiErrorMessage(error));
+			toasts.error(
+				'Could not generate uploader config',
+				apiErrorMessage(error, 'Please try again.'),
+			);
 		} finally {
 			generatingSharex = false;
 		}
@@ -388,9 +499,9 @@
 		if (!createdSecret) return;
 		try {
 			await copyText(createdSecret);
-			toasts.success('Secret copied');
+			toasts.success('Secret copied', 'Store it somewhere safe before closing this dialog.');
 		} catch {
-			toasts.error('Could not copy secret');
+			toasts.error('Could not copy secret', 'Select the secret and copy it manually.');
 		}
 	}
 
@@ -398,9 +509,15 @@
 		if (!sharexConfig) return;
 		try {
 			await copyText(prettySharex);
-			toasts.success(`${uploaderLabel} config copied`);
+			toasts.success(
+				'Uploader config copied',
+				`${uploaderLabel} configuration is on your clipboard.`,
+			);
 		} catch {
-			toasts.error('Could not copy config');
+			toasts.error(
+				'Could not copy uploader config',
+				'Select the configuration and copy it manually.',
+			);
 		}
 	}
 
@@ -408,7 +525,7 @@
 		if (!sharexConfig) return;
 		const filename = `kuva-${activeUploaderClient}-${activeSharexType}.sxcu`;
 		downloadTextFile(filename, prettySharex, 'application/json');
-		toasts.success(`Downloading ${filename}`);
+		toasts.success('Download started', filename);
 	}
 
 	function deviceFor(userAgent: string | null) {
@@ -430,7 +547,6 @@
 		if (/linux/.test(ua)) return 'Linux';
 		return 'Unknown platform';
 	}
-
 </script>
 
 <svelte:head>
@@ -994,9 +1110,8 @@
 												size="sm"
 												class="min-w-[72px]"
 												onclick={() => (revokeSessionTarget = session)}
+												>{session.current ? 'Sign out' : 'Revoke'}</Button
 											>
-												{session.current ? 'Sign out' : 'Revoke'}
-											</Button>
 										</td>
 									</tr>
 								{/each}
@@ -1039,7 +1154,7 @@
 					<p class="text-subtext0 mt-4 max-w-xl text-[12px] leading-6">
 						Each destination gets its own ready-to-import .sxcu with your server URL and a dedicated
 						API key already filled in. ShareX runs on Windows; XerahS runs on Windows, macOS and
-						Linux. Pick an app and a type, generate the file, then import it.
+						Linux. Pick an app, a type and a destination folder, generate the file, then import it.
 					</p>
 
 					<div
@@ -1081,6 +1196,42 @@
 								<span class="text-overlay0 text-[8.5px] font-normal">{option.hint}</span>
 							</Button>
 						{/each}
+					</div>
+
+					<div class="mt-4 max-w-md">
+						<div class="flex items-center justify-between gap-2">
+							<Label for="sharex-folder" class="text-[11px]">Save uploads in</Label>
+							{#if uploaderFoldersLoading}
+								<span class="text-overlay0 text-[9.5px]">Loading folders…</span>
+							{/if}
+						</div>
+						<button
+							id="sharex-folder"
+							type="button"
+							class="text-subtext0 mt-1.5 flex h-9 w-full items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 text-left text-[12px] transition-colors hover:bg-white/[0.06] disabled:pointer-events-none disabled:opacity-50"
+							aria-haspopup="dialog"
+							aria-expanded={sharexFolderOpen}
+							aria-label="Folder for uploader uploads"
+							disabled={uploaderFoldersLoading}
+							onclick={openSharexFolderChooser}
+						>
+							<Folder class="text-mauve size-3.5 shrink-0" aria-hidden="true" />
+							<span class="min-w-0 flex-1 truncate" title={sharexFolderLabel}
+								>{sharexFolderLabel}</span
+							>
+							<ChevronDown class="text-overlay0 size-3.5 shrink-0" aria-hidden="true" />
+						</button>
+						<p class="text-overlay0 mt-1.5 text-[9.5px] leading-5">
+							Adds <code class="font-mono">X-Kuva-Folder-Id</code> to the config so uploads from this
+							app land in the selected folder. Used when you generate or regenerate a config.
+						</p>
+						{#if uploaderFoldersError}
+							<p class="text-red mt-1 text-[9.5px]" role="alert">{uploaderFoldersError}</p>
+						{:else if !uploaderFoldersLoading && sharexFolderOptions.length === 0}
+							<p class="text-overlay0 mt-1 text-[9.5px]">
+								No folders yet. Create one in Files first.
+							</p>
+						{/if}
 					</div>
 
 					<div class="mt-4 flex flex-wrap gap-2">
@@ -1131,6 +1282,7 @@
 						<span class="text-overlay0 font-mono text-[10px]"
 							>kuva-{activeUploaderClient}-{activeSharexType}.sxcu</span
 						>
+
 						<span class="text-green flex items-center gap-1 text-[9px]">
 							<Check class="size-3" aria-hidden="true" />
 							Ready to import
@@ -1178,6 +1330,109 @@
 		</div>
 	{/if}
 </div>
+
+<Dialog.Root bind:open={sharexFolderOpen}>
+	<Dialog.Content class="w-[calc(100%-1.5rem)] max-w-md p-0 sm:max-w-md">
+		<div class="border-b border-white/[0.055] p-5 pr-14">
+			<div class="flex items-start gap-3">
+				<span
+					class="border-mauve/15 bg-mauve/[0.06] text-mauve grid size-9 shrink-0 place-items-center rounded-xl border"
+				>
+					<Folder class="size-4" aria-hidden="true" />
+				</span>
+				<div class="min-w-0">
+					<Dialog.Title class="text-[15px] font-semibold tracking-[-0.02em]">
+						Choose upload folder
+					</Dialog.Title>
+					<Dialog.Description class="text-overlay0 mt-1 text-[10.5px] leading-5">
+						ShareX and XerahS uploads will be saved in the folder you choose.
+					</Dialog.Description>
+				</div>
+			</div>
+		</div>
+
+		<nav
+			class="flex items-center gap-0.5 overflow-x-auto border-b border-white/[0.045] px-4 py-2.5"
+			aria-label="Folder path"
+		>
+			{#each sharexBrowseBreadcrumbs as crumb, index (crumb.id)}
+				{#if index > 0}
+					<ChevronRight class="text-overlay0 size-3 shrink-0" aria-hidden="true" />
+				{/if}
+				<button
+					type="button"
+					class={cn(
+						'hover:text-text shrink-0 rounded px-1.5 py-0.5 text-[10px] transition-colors hover:bg-white/[0.055]',
+						index === sharexBrowseBreadcrumbs.length - 1
+							? 'text-text font-medium'
+							: 'text-overlay0',
+					)}
+					aria-current={index === sharexBrowseBreadcrumbs.length - 1 ? 'location' : undefined}
+					onclick={() => (sharexFolderBrowse = crumb.id)}
+				>
+					{crumb.name}
+				</button>
+			{/each}
+		</nav>
+
+		<div class="max-h-64 min-h-32 overflow-y-auto p-2">
+			{#each sharexBrowseChildren as folder (folder.id)}
+				<button
+					type="button"
+					class="group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-white/[0.045]"
+					onclick={() => (sharexFolderBrowse = folder.id)}
+				>
+					<span
+						class="border-surface1/60 bg-surface0/60 text-subtext0 group-hover:text-mauve grid size-7 shrink-0 place-items-center rounded-lg border"
+					>
+						<Folder class="size-3.5" aria-hidden="true" />
+					</span>
+					<span class="text-text min-w-0 flex-1 truncate text-[11.5px]">{folder.name}</span>
+					<ChevronRight
+						class="text-overlay0 group-hover:text-subtext0 size-3.5 shrink-0 transition-colors"
+						aria-hidden="true"
+					/>
+				</button>
+			{:else}
+				<div class="px-3 py-8 text-center">
+					<Folder class="text-overlay0 mx-auto size-5" aria-hidden="true" />
+					<p class="text-subtext0 mt-2 text-[11px] font-medium">
+						{sharexFolderBrowse === 'root' ? 'No folders yet' : 'No subfolders'}
+					</p>
+					<p class="text-overlay0 mt-1 text-[9.5px] leading-4">
+						{sharexFolderBrowse === 'root'
+							? 'Choose All files, or create a folder from Files first.'
+							: 'Choose this folder or go back.'}
+					</p>
+				</div>
+			{/each}
+		</div>
+
+		<Dialog.Footer
+			class="flex flex-row items-center justify-between gap-3 border-t border-white/[0.045] px-4 py-3 sm:justify-between"
+		>
+			<div class="min-w-0">
+				<span class="text-overlay0 block text-[9px] font-semibold tracking-[0.12em] uppercase">
+					Uploads land in
+				</span>
+				<span class="text-text mt-0.5 block truncate text-[11px] font-medium"
+					>{sharexBrowseLabel}</span
+				>
+			</div>
+			<div class="flex shrink-0 gap-2">
+				<Button
+					variant="secondary"
+					size="sm"
+					class="h-8 px-3 text-[10px]"
+					onclick={() => (sharexFolderOpen = false)}>Cancel</Button
+				>
+				<Button size="sm" class="h-8 px-3 text-[10px]" onclick={chooseSharexFolder}
+					>Use this folder</Button
+				>
+			</div>
+		</Dialog.Footer>
+	</Dialog.Content>
+</Dialog.Root>
 
 <Sheet
 	open={createKeyOpen}
@@ -1250,9 +1505,10 @@
 				onclick={() => (createKeyOpen = false)}
 				disabled={creatingKey}>Cancel</Button
 			>
-			<Button type="submit" loading={creatingKey} disabled={keyScopes.length === 0}>
-				Create key
-			</Button>
+
+			<Button type="submit" loading={creatingKey} disabled={keyScopes.length === 0}
+				>Create key</Button
+			>
 		</div>
 	</form>
 </Sheet>

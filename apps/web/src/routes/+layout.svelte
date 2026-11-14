@@ -3,13 +3,14 @@
 	import '@fontsource-variable/unbounded/wght.css';
 	import '@fontsource/space-mono/400.css';
 	import '@fontsource/space-mono/700.css';
-	import { browser } from '$app/environment';
+	import { browser } from '$app/env';
 	import { onNavigate } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import type { InstanceSettingsDTO } from '@kuva/shared';
 	import type { Snippet } from 'svelte';
-	import Toaster from '$lib/components/Toaster.svelte';
-	import { applyInstanceTheme, instance } from '$lib/instance.svelte';
+	import Toaster from '#lib/components/Toaster.svelte';
+	import { TooltipProvider } from '#lib/components/ui/tooltip/index.ts';
+	import { applyInstanceTheme, instance } from '#lib/instance.svelte.ts';
 
 	let {
 		children,
@@ -26,6 +27,7 @@
 	// SvelteKit does not start a view transition for client-side navigation by itself.
 	// Let the browser animate the route change when it supports the API.
 	onNavigate((navigation) => {
+		if (navigation.shallow && navigation.type === 'goto') return;
 		if (!browser || !navigation.to) return;
 		if (navigation.to.url.pathname === navigation.from?.url.pathname) return;
 		if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -79,5 +81,7 @@
 </svelte:head>
 
 <a class="skip-link" href="#main">Skip to content</a>
-{@render children()}
+<TooltipProvider>
+	{@render children()}
+</TooltipProvider>
 <Toaster />

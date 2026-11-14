@@ -1,7 +1,7 @@
 <script lang="ts">
-	import MorphText from '$lib/components/MorphText.svelte';
-	import { realtime } from '$lib/realtime/client.svelte';
-	import { cn } from '$lib/utils';
+	import MorphText from '#lib/components/MorphText.svelte';
+	import { realtime } from '#lib/realtime/client.svelte.ts';
+	import { cn } from '#lib/utils.ts';
 
 	let { showLabel = true, class: className = '' }: { showLabel?: boolean; class?: string } =
 		$props();

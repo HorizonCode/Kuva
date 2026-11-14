@@ -19,12 +19,57 @@ export type VirusScanStatus = (typeof VIRUS_SCAN_STATUSES)[number];
 
 export const UPLOAD_SOURCES = ['web', 'sharex', 'xerahs', 'api'] as const;
 export type UploadSource = (typeof UPLOAD_SOURCES)[number];
-
 export const UPLOAD_SOURCE_LABELS: Record<UploadSource, string> = {
 	web: 'Web',
 	sharex: 'ShareX',
 	xerahs: 'XerahS',
 	api: 'API',
+};
+
+/** Stable machine-readable reasons for processing failures. */
+export const UPLOAD_FAILURE_CODES = [
+	'processing_failed',
+	'image_processing_failed',
+	'file_processing_failed',
+	'processing_timeout',
+	'virus_detected',
+] as const;
+export type UploadFailureCode = (typeof UPLOAD_FAILURE_CODES)[number];
+export const UPLOAD_FAILURE_CODE_LABELS: Record<UploadFailureCode, string> = {
+	processing_failed: 'Processing failed',
+	image_processing_failed: 'Image processing failed',
+	file_processing_failed: 'File processing failed',
+	processing_timeout: 'Processing timed out',
+	virus_detected: 'Virus detected',
+};
+
+/** Lifecycle events recorded independently of the security audit log. */
+export const UPLOAD_LIFECYCLE_EVENTS = [
+	'created',
+	'ready',
+	'failed',
+	'quarantined',
+	'trashed',
+	'restored',
+	'rescanned',
+	'retried',
+	'released',
+	'retention_expired',
+	'reconciled',
+] as const;
+export type UploadLifecycleEvent = (typeof UPLOAD_LIFECYCLE_EVENTS)[number];
+export const UPLOAD_LIFECYCLE_EVENT_LABELS: Record<UploadLifecycleEvent, string> = {
+	created: 'Upload created',
+	ready: 'Ready to share',
+	failed: 'Processing failed',
+	quarantined: 'Quarantined by scanner',
+	trashed: 'Moved to trash',
+	restored: 'Restored from trash',
+	rescanned: 'Virus scan repeated',
+	retried: 'Retained source reprocessed',
+	released: 'Released after a clean scan',
+	retention_expired: 'Retained source expired',
+	reconciled: 'Reconciled by server',
 };
 
 /** Every upload destination Kuva can host. */
@@ -135,6 +180,8 @@ export const API_KEY_SCOPE_LABELS: Record<ApiKeyScope, string> = {
 	delete: 'Delete & empty trash',
 };
 export const TRASH_RETENTION_DAYS = 30;
+/** Failed and quarantined source bytes are kept for this window so they can be retried safely. */
+export const RETAINED_SOURCE_TTL_DAYS = 7;
 export const MAX_TAGS_PER_UPLOAD = 12;
 export const MAX_TAG_LENGTH = 24;
 export const TWO_FACTOR_RECOVERY_CODE_COUNT = 8;
@@ -164,6 +211,12 @@ export const AUDIT_ACTIONS = [
 	'instance.updated',
 	'instance.storage_updated',
 	'upload.quarantined',
+	'upload.processing_failed',
+	'admin.upload_rescanned',
+	'admin.upload_retried',
+	'admin.upload_trashed',
+	'admin.upload_restored',
+	'admin.upload_deleted',
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
@@ -187,4 +240,10 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
 	'instance.updated': 'Instance settings updated',
 	'instance.storage_updated': 'Storage retention updated',
 	'upload.quarantined': 'Upload quarantined by virus scan',
+	'upload.processing_failed': 'Upload processing failed',
+	'admin.upload_rescanned': 'Upload rescanned by admin',
+	'admin.upload_retried': 'Retained upload reprocessed by admin',
+	'admin.upload_trashed': 'Upload moved to trash by admin',
+	'admin.upload_restored': 'Upload restored by admin',
+	'admin.upload_deleted': 'Upload permanently deleted by admin',
 };

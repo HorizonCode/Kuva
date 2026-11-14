@@ -12,11 +12,13 @@ import { NotifyBridge, RealtimeHub } from '@kuva/realtime';
 import { createRealtimeRoutes } from './realtime/ws';
 import { createAdminRoutes } from './routes/admin';
 import { createAuthRoutes } from './routes/auth';
+import { createFolderRoutes } from './routes/folders';
 import { createImageRoutes } from './routes/images';
 import { createInstanceRoutes } from './routes/instance';
 import { createKeyRoutes } from './routes/keys';
 import { createSyncRoute } from './routes/sync';
 import { createUploadRoutes } from './routes/uploads';
+import { UploadReconciler } from './services/reconciliation';
 import { SmartHealthMonitor } from './services/smart-health';
 import { SystemStatsBroadcaster } from './services/stats';
 import { ViewCounter } from './services/views';
@@ -37,6 +39,7 @@ export function createApp() {
 
 	const stats = new SystemStatsBroadcaster(hub);
 	hub.onConnectionsChanged(() => stats.publishSoon());
+	const reconciler = new UploadReconciler({ hub, stats });
 	const views = new ViewCounter(hub);
 	const limiter = new RateLimiter();
 	const smart = new SmartHealthMonitor(config.smartCheckIntervalMs, undefined, (health) => {
@@ -71,14 +74,10 @@ export function createApp() {
 					'X-Kuva-No-Preview',
 					'X-Kuva-Expires-At',
 					'X-Kuva-Max-Downloads',
+					'X-Kuva-Folder-Id',
 					'Upload-Offset',
 				],
-				exposeHeaders: [
-					'Content-Disposition',
-					'Content-Range',
-					'Accept-Ranges',
-					'Retry-After',
-				],
+				exposeHeaders: ['Content-Disposition', 'Content-Range', 'Accept-Ranges', 'Retry-After'],
 			}),
 		)
 		.use(
@@ -139,6 +138,7 @@ export function createApp() {
 		.use(createInstanceRoutes())
 		.use(createKeyRoutes({ hub }))
 		.use(createUploadRoutes(deps))
+		.use(createFolderRoutes(deps))
 		.use(createAdminRoutes({ hub, stats, smart }))
 		.use(createSyncRoute({ hub }))
 		.use(createImageRoutes({ views, ...deps }))
@@ -178,7 +178,7 @@ export function createApp() {
 			};
 		});
 
-	return { app, hub, bridge, stats, views, limiter, smart };
+	return { app, hub, bridge, stats, reconciler, views, limiter, smart };
 }
 
 export type KuvaRuntime = ReturnType<typeof createApp>;

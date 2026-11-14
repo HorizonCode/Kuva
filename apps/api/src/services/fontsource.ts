@@ -69,7 +69,9 @@ async function loadFontList(fetcher: typeof fetch): Promise<FontsourceMatch[]> {
 			if (!response.ok) throw unavailable();
 			const list = (await response.json()) as Record<string, string>;
 			const fonts = Object.entries(list)
-				.filter(([id, family]) => FONT_ID_RE.test(id) && typeof family === 'string' && family.trim())
+				.filter(
+					([id, family]) => FONT_ID_RE.test(id) && typeof family === 'string' && family.trim(),
+				)
 				.map(([id, family]) => ({ id, family: family.trim() }));
 			fontListCache = { loadedAt: Date.now(), fonts };
 			return fonts;
@@ -221,7 +223,11 @@ async function downloadFont(url: string, fetcher: typeof fetch): Promise<Uint8Ar
 		throw new ApiError(413, 'That font file is larger than 1 MB.', 'font_too_large');
 	}
 	if (String.fromCharCode(bytes[0] ?? 0, bytes[1] ?? 0, bytes[2] ?? 0, bytes[3] ?? 0) !== 'wOF2') {
-		throw new ApiError(502, 'Fontsource returned an unexpected font file.', 'fontsource_unavailable');
+		throw new ApiError(
+			502,
+			'Fontsource returned an unexpected font file.',
+			'fontsource_unavailable',
+		);
 	}
 	return bytes;
 }

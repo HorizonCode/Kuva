@@ -19,7 +19,7 @@ export function startRealtime(): void {
 			if (event.type === 'session.revoked' && event.payload.sessionId === auth.sessionId) {
 				auth.clear();
 				realtime.disconnect();
-				toasts.info('Signed out', 'This session was revoked from another device.');
+				toasts.info('Signed out', 'Your session was ended from another device.');
 			}
 		});
 

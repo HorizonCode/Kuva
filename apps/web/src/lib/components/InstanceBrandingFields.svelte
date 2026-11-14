@@ -1,13 +1,13 @@
 <script lang="ts">
 	import type { InstanceSettingsDTO } from '@kuva/shared';
-	import { Badge } from '$lib/components/ui/badge';
-	import { Separator } from '$lib/components/ui/separator';
-	import InstanceAppearanceFields from '$lib/components/InstanceAppearanceFields.svelte';
-	import InstanceCopyFields from '$lib/components/InstanceCopyFields.svelte';
-	import InstanceIdentityFields from '$lib/components/InstanceIdentityFields.svelte';
-	import InstanceNetworkFields from '$lib/components/InstanceNetworkFields.svelte';
-	import InstancePreview from '$lib/components/InstancePreview.svelte';
-	import InstanceShapeFields from '$lib/components/InstanceShapeFields.svelte';
+	import { Badge } from '#lib/components/ui/badge/index.ts';
+	import { Separator } from '#lib/components/ui/separator/index.ts';
+	import InstanceAppearanceFields from '#lib/components/InstanceAppearanceFields.svelte';
+	import InstanceCopyFields from '#lib/components/InstanceCopyFields.svelte';
+	import InstanceIdentityFields from '#lib/components/InstanceIdentityFields.svelte';
+	import InstanceNetworkFields from '#lib/components/InstanceNetworkFields.svelte';
+	import InstancePreview from '#lib/components/InstancePreview.svelte';
+	import InstanceShapeFields from '#lib/components/InstanceShapeFields.svelte';
 
 	let { settings }: { settings: InstanceSettingsDTO } = $props();
 </script>

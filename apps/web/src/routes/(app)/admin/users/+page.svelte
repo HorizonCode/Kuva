@@ -13,19 +13,19 @@
 	} from '@lucide/svelte';
 	import type { AdminUserDTO, UserRole } from '@kuva/shared';
 	import { DEFAULT_QUOTA_BYTES, formatBytes, relativeTime } from '@kuva/shared';
-	import { apiErrorMessage, getApi } from '$lib/api';
-	import { auth } from '$lib/auth.svelte';
-	import Button from '$lib/components/Button.svelte';
-	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
-	import MorphText from '$lib/components/MorphText.svelte';
-	import Sheet from '$lib/components/Sheet.svelte';
-	import { Button as UiButton } from '$lib/components/ui/button';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import { admin } from '$lib/realtime/admin.svelte';
-	import { toasts } from '$lib/toasts.svelte';
-	import { cn, copyText } from '$lib/utils';
+	import { apiErrorMessage, getApi } from '#lib/api.ts';
+	import { auth } from '#lib/auth.svelte.ts';
+	import Button from '#lib/components/Button.svelte';
+	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+	import MorphText from '#lib/components/MorphText.svelte';
+	import Sheet from '#lib/components/Sheet.svelte';
+	import { Button as UiButton } from '#lib/components/ui/button/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { admin } from '#lib/realtime/admin.svelte.ts';
+	import { toasts } from '#lib/toasts.svelte.ts';
+	import { cn, copyText } from '#lib/utils.ts';
 
 	let query = $state('');
 	let createOpen = $state(false);
@@ -112,9 +112,9 @@
 			if (error || !data) throw new Error(apiErrorMessage(error, 'Could not create this user.'));
 			admin.upsert(data);
 			createOpen = false;
-			toasts.success('User created', createForm.username.trim());
+			toasts.success('User created', `${createForm.username.trim()} can now sign in.`);
 		} catch (error) {
-			toasts.error('Could not create user', apiErrorMessage(error));
+			toasts.error('Could not create user', apiErrorMessage(error, 'Please try again.'));
 		} finally {
 			creating = false;
 		}
@@ -142,9 +142,9 @@
 			if (error || !data) throw new Error(apiErrorMessage(error, 'Could not save this user.'));
 			admin.upsert(data);
 			editOpen = false;
-			toasts.success('User updated', data.username);
+			toasts.success('User updated', `Changes to ${data.username} are saved.`);
 		} catch (error) {
-			toasts.error('Could not update user', apiErrorMessage(error));
+			toasts.error('Could not update user', apiErrorMessage(error, 'Please try again.'));
 		} finally {
 			savingEdit = false;
 		}
@@ -157,10 +157,10 @@
 			const { error } = await getApi().api.admin.users({ id: deleteTarget.id }).delete();
 			if (error) throw new Error(apiErrorMessage(error, 'Could not delete this user.'));
 			admin.remove(deleteTarget.id);
-			toasts.success('User deleted', deleteTarget.username);
+			toasts.success('User deleted', `${deleteTarget.username} can no longer sign in.`);
 			deleteTarget = null;
 		} catch (error) {
-			toasts.error('Could not delete user', apiErrorMessage(error));
+			toasts.error('Could not delete user', apiErrorMessage(error, 'Please try again.'));
 		} finally {
 			deleting = false;
 		}
@@ -174,9 +174,12 @@
 			newSecret = data.secret;
 			secretUsername = user.username;
 			secretOpen = true;
-			toasts.success('API key created', `For ${user.username}`);
+			toasts.success(
+				'API key created',
+				`Copy ${user.username}'s key now. It will not be shown again.`,
+			);
 		} catch (error) {
-			toasts.error('Could not create API key', apiErrorMessage(error));
+			toasts.error('Could not create API key', apiErrorMessage(error, 'Please try again.'));
 		} finally {
 			creatingKeyFor = null;
 		}
@@ -189,9 +192,15 @@
 			if (error || !data)
 				throw new Error(apiErrorMessage(error, 'Could not reset two-factor authentication.'));
 			admin.upsert(data);
-			toasts.success('Two-factor reset', user.username);
+			toasts.success(
+				'Two-factor reset',
+				`Two-factor authentication is now disabled for ${user.username}.`,
+			);
 		} catch (error) {
-			toasts.error('Could not reset two-factor', apiErrorMessage(error));
+			toasts.error(
+				'Could not reset two-factor authentication',
+				apiErrorMessage(error, 'Please try again.'),
+			);
 		} finally {
 			resettingTwoFactorFor = null;
 		}
@@ -201,9 +210,9 @@
 		if (!newSecret) return;
 		try {
 			await copyText(newSecret);
-			toasts.success('Secret copied');
+			toasts.success('Secret copied', 'Store it somewhere safe before closing this dialog.');
 		} catch {
-			toasts.error('Could not copy secret');
+			toasts.error('Could not copy secret', 'Select the secret and copy it manually.');
 		}
 	}
 </script>

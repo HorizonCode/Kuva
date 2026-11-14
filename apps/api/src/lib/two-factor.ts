@@ -1,4 +1,11 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import {
+	createCipheriv,
+	createDecipheriv,
+	createHash,
+	createHmac,
+	randomBytes,
+	timingSafeEqual,
+} from 'node:crypto';
 import { TWO_FACTOR_RECOVERY_CODE_COUNT } from '@kuva/shared';
 import { config } from '@kuva/lib';
 
@@ -100,7 +107,12 @@ export function encryptTwoFactorSecret(secret: string): string {
 	const iv = randomBytes(12);
 	const cipher = createCipheriv('aes-256-gcm', secretKey, iv);
 	const encrypted = Buffer.concat([cipher.update(secret, 'utf8'), cipher.final()]);
-	return ['v1', iv.toString('base64url'), cipher.getAuthTag().toString('base64url'), encrypted.toString('base64url')].join('.');
+	return [
+		'v1',
+		iv.toString('base64url'),
+		cipher.getAuthTag().toString('base64url'),
+		encrypted.toString('base64url'),
+	].join('.');
 }
 
 export function decryptTwoFactorSecret(value: string): string {
@@ -136,9 +148,7 @@ export function generateRecoveryCodes(count = TWO_FACTOR_RECOVERY_CODE_COUNT): s
 }
 
 export function hashTwoFactorChallenge(value: string): string {
-	return createHmac('sha256', config.sessionSecret)
-		.update(`2fa-challenge:${value}`)
-		.digest('hex');
+	return createHmac('sha256', config.sessionSecret).update(`2fa-challenge:${value}`).digest('hex');
 }
 
 export function isTotpCode(value: string): boolean {

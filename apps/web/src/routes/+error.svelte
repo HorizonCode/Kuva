@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { ArrowLeft } from '@lucide/svelte';
-	import Logo from '$lib/components/Logo.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import { instance } from '$lib/instance.svelte';
+	import Logo from '#lib/components/Logo.svelte';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { instance } from '#lib/instance.svelte.ts';
 
 	const message = $derived(
 		page.status === 404 ? 'That page drifted out of frame.' : 'Something went wrong on our side.',
@@ -28,9 +28,9 @@
 				? 'The link may be incorrect, or the page may have moved.'
 				: 'Try reloading the page. If it keeps happening, check the API logs.'}
 		</p>
-		<Button href="/gallery" class="mt-6">
+		<Button href="/files" class="mt-6">
 			<ArrowLeft class="size-4" aria-hidden="true" />
-			Back to gallery
+			Back to files
 		</Button>
 	</div>
 </div>

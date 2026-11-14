@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { ArrowLeft, SearchX } from '@lucide/svelte';
-	import { Button as UiButton } from '$lib/components/ui/button';
-	import { Card } from '$lib/components/ui/card';
-	import { instance } from '$lib/instance.svelte';
+	import { Button as UiButton } from '#lib/components/ui/button/index.ts';
+	import { Card } from '#lib/components/ui/card/index.ts';
+	import { instance } from '#lib/instance.svelte.ts';
 
 	const status = $derived(page.status);
 	const message = $derived(

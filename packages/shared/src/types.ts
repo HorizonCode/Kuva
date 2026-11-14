@@ -14,6 +14,7 @@ import {
 	PUBLIC_URL_MAX_LENGTH,
 	SHAREX_TYPES,
 	UPLOAD_KINDS,
+	UPLOAD_LIFECYCLE_EVENTS,
 	UPLOAD_SOURCES,
 	UPLOAD_STATUSES,
 	USER_ROLES,
@@ -30,6 +31,10 @@ export const VirusScanStatusSchema = Type.Union(
 export const UploadSourceSchema = Type.Union(UPLOAD_SOURCES.map((source) => Type.Literal(source)));
 export const ApiKeyScopeSchema = Type.Union(API_KEY_SCOPES.map((scope) => Type.Literal(scope)));
 export const UploadKindSchema = Type.Union(UPLOAD_KINDS.map((kind) => Type.Literal(kind)));
+export const UploadFailureCodeSchema = Type.String({ maxLength: 48 });
+export const UploadLifecycleEventSchema = Type.Union(
+	UPLOAD_LIFECYCLE_EVENTS.map((event) => Type.Literal(event)),
+);
 export const SharexTypeSchema = Type.Union(SHAREX_TYPES.map((type) => Type.Literal(type)));
 export const AuditActionSchema = Type.Union(AUDIT_ACTIONS.map((action) => Type.Literal(action)));
 
@@ -66,17 +71,23 @@ export const AdminActivityDTOSchema = Type.Object({
 	mimeType: Type.String(),
 	sizeBytes: Type.Number(),
 	views: Type.Number(),
+	downloads: Type.Number(),
+	maxDownloads: Type.Union([Type.Number(), Type.Null()]),
 	status: UploadStatusSchema,
+	scanStatus: VirusScanStatusSchema,
+	statusReason: Type.Union([Type.String(), Type.Null()]),
+	failureCode: Type.Union([UploadFailureCodeSchema, Type.Null()]),
+	retainedUntil: Type.Union([Type.String(), Type.Null()]),
 	source: UploadSourceSchema,
+	folderId: Type.Union([Type.String(), Type.Null()]),
+	folderName: Type.Union([Type.String(), Type.Null()]),
+	passwordProtected: Type.Boolean(),
+	expiresAt: Type.Union([Type.String(), Type.Null()]),
+	deletedAt: Type.Union([Type.String(), Type.Null()]),
 	createdAt: Type.String(),
+	updatedAt: Type.String(),
 });
 export type AdminActivityDTO = Static<typeof AdminActivityDTOSchema>;
-
-export const AdminActivityResponseSchema = Type.Object({
-	uploads: Type.Array(AdminActivityDTOSchema),
-	total: Type.Number(),
-});
-export type AdminActivityResponse = Static<typeof AdminActivityResponseSchema>;
 
 export const AdminKindBreakdownSchema = Type.Object({
 	kind: UploadKindSchema,
@@ -90,6 +101,43 @@ export const AdminStatusBreakdownSchema = Type.Object({
 	count: Type.Number(),
 });
 export type AdminStatusBreakdown = Static<typeof AdminStatusBreakdownSchema>;
+
+export const AdminActivityResponseSchema = Type.Object({
+	uploads: Type.Array(AdminActivityDTOSchema),
+	total: Type.Number(),
+	/** All active uploads, ignoring every activity filter. */
+	activeTotal: Type.Number(),
+	nextCursor: Type.Union([Type.String(), Type.Null()]),
+	statusCounts: Type.Array(AdminStatusBreakdownSchema),
+	attentionCount: Type.Number(),
+});
+export type AdminActivityResponse = Static<typeof AdminActivityResponseSchema>;
+
+export const AdminActivityCountsResponseSchema = Type.Object({
+	total: Type.Number(),
+	activeTotal: Type.Number(),
+	statusCounts: Type.Array(AdminStatusBreakdownSchema),
+	attentionCount: Type.Number(),
+});
+export type AdminActivityCountsResponse = Static<typeof AdminActivityCountsResponseSchema>;
+
+export const AdminUploadEventSchema = Type.Object({
+	id: Type.String(),
+	uploadId: Type.String(),
+	event: UploadLifecycleEventSchema,
+	status: UploadStatusSchema,
+	scanStatus: VirusScanStatusSchema,
+	failureCode: Type.Union([Type.String(), Type.Null()]),
+	reason: Type.Union([Type.String(), Type.Null()]),
+	actorUsername: Type.Union([Type.String(), Type.Null()]),
+	createdAt: Type.String(),
+});
+export type AdminUploadEvent = Static<typeof AdminUploadEventSchema>;
+
+export const AdminUploadEventsResponseSchema = Type.Object({
+	events: Type.Array(AdminUploadEventSchema),
+});
+export type AdminUploadEventsResponse = Static<typeof AdminUploadEventsResponseSchema>;
 
 export const AdminSourceBreakdownSchema = Type.Object({
 	source: UploadSourceSchema,
@@ -126,11 +174,24 @@ export const StorageSmartHealthSchema = Type.Object({
 });
 export type StorageSmartHealth = Static<typeof StorageSmartHealthSchema>;
 
+export const AdminProcessingHealthSchema = Type.Object({
+	processing: Type.Number(),
+	staleProcessing: Type.Number(),
+	failedLast24h: Type.Number(),
+	quarantinedLast24h: Type.Number(),
+	oldestProcessingAt: Type.Union([Type.String(), Type.Null()]),
+});
+export type AdminProcessingHealth = Static<typeof AdminProcessingHealthSchema>;
+
 export const AdminSystemSchema = Type.Object({
 	generatedAt: Type.String(),
 	uploadsByKind: Type.Array(AdminKindBreakdownSchema),
 	uploadsByStatus: Type.Array(AdminStatusBreakdownSchema),
 	uploadsBySource: Type.Array(AdminSourceBreakdownSchema),
+	activeUploads: Type.Number(),
+	trashedUploads: Type.Number(),
+	attentionCount: Type.Number(),
+	processingHealth: AdminProcessingHealthSchema,
 	totalViews: Type.Number(),
 	protectedUploads: Type.Number(),
 	expiringUploads: Type.Number(),
@@ -147,6 +208,9 @@ export type AdminSystemDTO = Static<typeof AdminSystemSchema>;
 export const UploadDTOSchema = Type.Object({
 	id: Type.String(),
 	shortId: Type.String(),
+	userId: Type.String(),
+	folderId: Type.Union([Type.String(), Type.Null()]),
+	favorite: Type.Boolean(),
 	kind: UploadKindSchema,
 	name: Type.String(),
 	originalName: Type.String(),
@@ -165,6 +229,9 @@ export const UploadDTOSchema = Type.Object({
 	tags: Type.Array(Type.String()),
 	status: UploadStatusSchema,
 	scanStatus: VirusScanStatusSchema,
+	statusReason: Type.Union([Type.String(), Type.Null()]),
+	failureCode: Type.Union([UploadFailureCodeSchema, Type.Null()]),
+	retainedUntil: Type.Union([Type.String(), Type.Null()]),
 	passwordProtected: Type.Boolean(),
 	deleteOnRead: Type.Boolean(),
 	previewDisabled: Type.Boolean(),
@@ -181,6 +248,90 @@ export const UploadDTOSchema = Type.Object({
 	updatedAt: Type.String(),
 });
 export type UploadDTO = Static<typeof UploadDTOSchema>;
+
+export const FolderShareSchema = Type.Object({
+	enabled: Type.Boolean(),
+	shortId: Type.String(),
+	url: Type.String(),
+	passwordProtected: Type.Boolean(),
+	expiresAt: Type.Union([Type.String(), Type.Null()]),
+});
+export type FolderShareDTO = Static<typeof FolderShareSchema>;
+
+export const FolderDTOSchema = Type.Object({
+	id: Type.String(),
+	name: Type.String(),
+	parentId: Type.Union([Type.String(), Type.Null()]),
+	favorite: Type.Boolean(),
+	share: FolderShareSchema,
+	createdAt: Type.String(),
+	updatedAt: Type.String(),
+});
+export type FolderDTO = Static<typeof FolderDTOSchema>;
+
+export const FolderBreadcrumbSchema = Type.Object({
+	id: Type.Union([Type.String(), Type.Null()]),
+	name: Type.String(),
+});
+export type FolderBreadcrumb = Static<typeof FolderBreadcrumbSchema>;
+
+export const FolderListResponseSchema = Type.Object({
+	folders: Type.Array(FolderDTOSchema),
+});
+export type FolderListResponse = Static<typeof FolderListResponseSchema>;
+
+export const FolderContentsResponseSchema = Type.Object({
+	folder: Type.Union([FolderDTOSchema, Type.Null()]),
+	breadcrumbs: Type.Array(FolderBreadcrumbSchema),
+	folders: Type.Array(FolderDTOSchema),
+	uploads: Type.Array(UploadDTOSchema),
+});
+export type FolderContentsResponse = Static<typeof FolderContentsResponseSchema>;
+
+export const FavoritesResponseSchema = Type.Object({
+	folders: Type.Array(FolderDTOSchema),
+	uploads: Type.Array(UploadDTOSchema),
+});
+export type FavoritesResponse = Static<typeof FavoritesResponseSchema>;
+
+export const PublicFolderEntrySchema = Type.Object({
+	id: Type.String(),
+	name: Type.String(),
+});
+export type PublicFolderEntry = Static<typeof PublicFolderEntrySchema>;
+
+export const PublicFolderFileSchema = Type.Object({
+	id: Type.String(),
+	kind: UploadKindSchema,
+	name: Type.String(),
+	originalName: Type.String(),
+	mimeType: Type.String(),
+	extension: Type.String(),
+	sizeBytes: Type.Number(),
+	width: Type.Union([Type.Number(), Type.Null()]),
+	height: Type.Union([Type.Number(), Type.Null()]),
+	scanStatus: VirusScanStatusSchema,
+	createdAt: Type.String(),
+	rawUrl: Type.String(),
+	thumbnailUrl: Type.Union([Type.String(), Type.Null()]),
+	targetUrl: Type.Union([Type.String(), Type.Null()]),
+});
+export type PublicFolderFileDTO = Static<typeof PublicFolderFileSchema>;
+
+export const PublicFolderDTOSchema = Type.Object({
+	shortId: Type.String(),
+	name: Type.String(),
+	currentFolderId: Type.Union([Type.String(), Type.Null()]),
+	breadcrumbs: Type.Array(FolderBreadcrumbSchema),
+	folders: Type.Array(PublicFolderEntrySchema),
+	files: Type.Array(PublicFolderFileSchema),
+	locked: Type.Boolean(),
+	unlockExpired: Type.Boolean(),
+	passwordProtected: Type.Boolean(),
+	private: Type.Boolean(),
+	expiresAt: Type.Union([Type.String(), Type.Null()]),
+});
+export type PublicFolderDTO = Static<typeof PublicFolderDTOSchema>;
 
 /** Owner-facing delivery metrics for one share. Visitor identity is never exposed. */
 export const UploadAnalyticsSchema = Type.Object({
@@ -255,6 +406,7 @@ export const PublicShareDTOSchema = Type.Object({
 	locked: Type.Boolean(),
 	oneTimePreview: Type.Boolean(),
 	unlockExpired: Type.Boolean(),
+	private: Type.Boolean(),
 	text: Type.Optional(Type.String()),
 	archive: Type.Optional(ArchivePreviewDTOSchema),
 	targetUrl: Type.Optional(Type.String()),
@@ -333,6 +485,12 @@ export const SystemStatsSchema = Type.Object({
 	totalStorageBytes: Type.Number(),
 	totalUsers: Type.Number(),
 	activeConnections: Type.Number(),
+	/** Unreplayed, unexpired delete markers waiting for realtime replay. */
+	pendingDeletionTombstones: Type.Number(),
+	oldestPendingDeletionAt: Type.Union([Type.String(), Type.Null()]),
+	/** Durable filesystem deletions waiting for the cleanup worker. */
+	pendingFileDeletions: Type.Number(),
+	failedFileDeletions: Type.Number(),
 	generatedAt: Type.String(),
 });
 export type SystemStats = Static<typeof SystemStatsSchema>;
@@ -571,6 +729,7 @@ export type SharexResponse = Static<typeof SharexResponseSchema>;
 
 export const SharexRequestSchema = Type.Object({
 	type: Type.Optional(SharexTypeSchema),
+	folderId: Type.Optional(Type.String({ maxLength: 64 })),
 });
 export type SharexRequest = Static<typeof SharexRequestSchema>;
 

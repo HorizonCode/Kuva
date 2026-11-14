@@ -4,8 +4,8 @@
 		normalizeHttpOrigin,
 		type InstanceSettingsDTO,
 	} from '@kuva/shared';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
 
 	let { settings }: { settings: InstanceSettingsDTO } = $props();
 

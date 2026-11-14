@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { KeyRound, ShieldCheck, ShieldOff } from '@lucide/svelte';
 	import QRCode from 'qrcode';
-	import { auth } from '$lib/auth.svelte';
-	import Button from '$lib/components/Button.svelte';
-	import MorphText from '$lib/components/MorphText.svelte';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import { copyText } from '$lib/utils';
+	import { auth } from '#lib/auth.svelte.ts';
+	import Button from '#lib/components/Button.svelte';
+	import MorphText from '#lib/components/MorphText.svelte';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { copyText } from '#lib/utils.ts';
 
 	let setupSecret = $state('');
 	let qr = $state('');

@@ -1,6 +1,6 @@
 import { redirect } from '@sveltejs/kit';
 import { DEFAULT_INSTANCE_SETTINGS, type InstanceSettingsDTO } from '@kuva/shared';
-import { internalApiBaseUrl } from '$lib/server/api';
+import { internalApiBaseUrl } from '#lib/server/api.ts';
 
 const LOGO_DATA_URL =
 	/^data:(image\/(?:png|jpeg|webp|gif|avif|svg\+xml));base64,([a-z0-9+/]+={0,2})$/i;

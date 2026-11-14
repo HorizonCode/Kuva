@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import {
 	DEFAULT_MAX_FILE_SIZE,
 	DEFAULT_QUOTA_BYTES,
+	RETAINED_SOURCE_TTL_DAYS,
 	normalizeHttpOrigin,
 } from '@kuva/shared';
 
@@ -35,6 +36,11 @@ export interface AppConfig {
 	cookieSecure: boolean;
 	expiredCleanupIntervalMs: number;
 	expiredCleanupBatchSize: number;
+	processingStaleMinutes: number;
+	retainedSourceTtlDays: number;
+	uploadTombstoneTtlMinutes: number;
+	uploadTombstoneMaxRows: number;
+	uploadReconcileIntervalMs: number;
 	clamavEnabled: boolean;
 	clamavHost: string;
 	clamavPort: number;
@@ -139,6 +145,26 @@ export function loadConfig(): AppConfig {
 	if (expiredCleanupBatchSize < 1 || expiredCleanupBatchSize > 1_000) {
 		throw new Error('EXPIRED_CLEANUP_BATCH_SIZE must be between 1 and 1000.');
 	}
+	const processingStaleMinutes = integer('PROCESSING_STALE_MINUTES', 30);
+	if (processingStaleMinutes < 5 || processingStaleMinutes > 24 * 60) {
+		throw new Error('PROCESSING_STALE_MINUTES must be between 5 and 1440.');
+	}
+	const retainedSourceTtlDays = integer('RETAINED_SOURCE_TTL_DAYS', RETAINED_SOURCE_TTL_DAYS);
+	if (retainedSourceTtlDays < 1 || retainedSourceTtlDays > 90) {
+		throw new Error('RETAINED_SOURCE_TTL_DAYS must be between 1 and 90.');
+	}
+	const uploadTombstoneTtlMinutes = integer('UPLOAD_TOMBSTONE_TTL_MINUTES', 1_440);
+	if (uploadTombstoneTtlMinutes < 5 || uploadTombstoneTtlMinutes > 10_080) {
+		throw new Error('UPLOAD_TOMBSTONE_TTL_MINUTES must be between 5 and 10080.');
+	}
+	const uploadTombstoneMaxRows = integer('UPLOAD_TOMBSTONE_MAX_ROWS', 10_000);
+	if (uploadTombstoneMaxRows < 1 || uploadTombstoneMaxRows > 1_000_000) {
+		throw new Error('UPLOAD_TOMBSTONE_MAX_ROWS must be between 1 and 1000000.');
+	}
+	const uploadReconcileIntervalMs = integer('UPLOAD_RECONCILE_INTERVAL_MS', 60_000);
+	if (uploadReconcileIntervalMs < 10_000) {
+		throw new Error('UPLOAD_RECONCILE_INTERVAL_MS must be at least 10000.');
+	}
 
 	const clamavPort = integer('CLAMAV_PORT', 3310);
 	if (clamavPort < 1 || clamavPort > 65_535) {
@@ -176,6 +202,11 @@ export function loadConfig(): AppConfig {
 		cookieSecure: envBaseUrl.startsWith('https://'),
 		expiredCleanupIntervalMs,
 		expiredCleanupBatchSize,
+		processingStaleMinutes,
+		retainedSourceTtlDays,
+		uploadTombstoneTtlMinutes,
+		uploadTombstoneMaxRows,
+		uploadReconcileIntervalMs,
 		clamavEnabled: bool('CLAMAV_ENABLED', false),
 		clamavHost: process.env.CLAMAV_HOST?.trim() || '127.0.0.1',
 		clamavPort,

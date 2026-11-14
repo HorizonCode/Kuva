@@ -6,7 +6,7 @@
 		SelectItem,
 		SelectLabel,
 		SelectTrigger,
-	} from '$lib/components/ui/select';
+	} from '#lib/components/ui/select/index.ts';
 	import { CODE_LANGUAGES, languageName } from '@kuva/code-editor';
 
 	let { value = $bindable('auto') }: { value?: string } = $props();

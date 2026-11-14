@@ -138,8 +138,16 @@
 		margin: 0;
 		min-width: 320px;
 		background:
-			radial-gradient(80rem 48rem at 50% -18%, color-mix(in srgb, var(--mauve) 7.5%, transparent), transparent 62%),
-			radial-gradient(60rem 40rem at 105% 110%, color-mix(in srgb, var(--lavender) 3.5%, transparent), transparent 65%),
+			radial-gradient(
+				80rem 48rem at 50% -18%,
+				color-mix(in srgb, var(--mauve) 7.5%, transparent),
+				transparent 62%
+			),
+			radial-gradient(
+				60rem 40rem at 105% 110%,
+				color-mix(in srgb, var(--lavender) 3.5%, transparent),
+				transparent 65%
+			),
 			var(--base);
 		background-attachment: fixed;
 		color: var(--text);
@@ -228,7 +236,11 @@
 		border: 1px solid rgba(255, 255, 255, 0.075);
 		border-radius: var(--radius-3xl);
 		background:
-			radial-gradient(120% 150% at 100% 0%, color-mix(in srgb, var(--mauve) 10%, transparent), transparent 56%),
+			radial-gradient(
+				120% 150% at 100% 0%,
+				color-mix(in srgb, var(--mauve) 10%, transparent),
+				transparent 56%
+			),
 			linear-gradient(180deg, rgba(255, 255, 255, 0.035), transparent 38%), var(--card);
 		box-shadow:
 			0 1px 0 rgba(255, 255, 255, 0.04) inset,

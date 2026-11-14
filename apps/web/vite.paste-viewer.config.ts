@@ -1,4 +1,4 @@
-import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
@@ -7,7 +7,7 @@ const entry = fileURLToPath(
 );
 
 export default defineConfig({
-	plugins: [svelte()],
+	plugins: [svelte({ configFile: false, preprocess: vitePreprocess() })],
 	base: './',
 	publicDir: false,
 	resolve: {

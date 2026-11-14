@@ -3,6 +3,8 @@ export * from './db/client';
 export * from './db/schema';
 export * from './storage';
 export * from './quota';
+export * from './tombstones';
+export * from './file-deletions';
 export * from './expiry';
 export * from './invitations';
 export * from './captcha';

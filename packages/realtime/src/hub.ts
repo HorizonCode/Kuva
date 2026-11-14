@@ -113,36 +113,43 @@ export class RealtimeHub {
 		return count;
 	}
 
-	async publishToUser(userId: string, event: RealtimeEvent): Promise<void> {
-		await this.publish(event, [userChannel(userId)]);
+	/** Returns false when either local delivery or cross-instance fanout failed. */
+	async publishToUser(userId: string, event: RealtimeEvent): Promise<boolean> {
+		return this.publish(event, [userChannel(userId)]);
 	}
 
-	async publishToAdmins(event: RealtimeEvent): Promise<void> {
-		await this.publish(event, [ADMIN_CHANNEL]);
+	/** Returns false when either local delivery or cross-instance fanout failed. */
+	async publishToAdmins(event: RealtimeEvent): Promise<boolean> {
+		return this.publish(event, [ADMIN_CHANNEL]);
 	}
 
-	async publish(event: RealtimeEvent, topics: RealtimeChannel[]): Promise<void> {
-		if (topics.length === 0) return;
-		this.deliverLocal(event, topics);
-		if (!this.bridge) return;
+	async publish(event: RealtimeEvent, topics: RealtimeChannel[]): Promise<boolean> {
+		if (topics.length === 0) return true;
+		const local = this.deliverLocal(event, topics);
+		if (!this.bridge) return local;
 		try {
 			await this.bridge.publish({ source: this.instanceId, topics, event });
+			return local;
 		} catch (error) {
 			console.error('[kuva] realtime fanout failed', error);
+			return false;
 		}
 	}
 
 	/** Deliver to sockets on this instance only (used by the LISTEN bridge too). */
-	deliverLocal(event: RealtimeEvent, topics: RealtimeChannel[]): void {
-		if (!this.server) return;
+	deliverLocal(event: RealtimeEvent, topics: RealtimeChannel[]): boolean {
+		if (!this.server) return true;
 		const data = JSON.stringify(event);
+		let delivered = true;
 		for (const topic of topics) {
 			try {
 				this.server.publish(topic, data);
 			} catch (error) {
+				delivered = false;
 				console.error('[kuva] failed to publish to local channel', topic, error);
 			}
 		}
+		return delivered;
 	}
 
 	disconnectSession(sessionId: string): void {

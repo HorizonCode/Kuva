@@ -2,11 +2,11 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { CloudUpload, X } from '@lucide/svelte';
 	import { fade } from 'svelte/transition';
-	import MorphText from '$lib/components/MorphText.svelte';
-	import { fileTypeMeta } from '$lib/file-icons';
-	import { gallery } from '$lib/realtime/gallery.svelte';
-	import { toasts } from '$lib/toasts.svelte';
-	import { cn } from '$lib/utils';
+	import MorphText from '#lib/components/MorphText.svelte';
+	import { fileTypeMeta } from '#lib/file-icons.ts';
+	import { gallery } from '#lib/realtime/gallery.svelte.ts';
+	import { toasts } from '#lib/toasts.svelte.ts';
+	import { cn } from '#lib/utils.ts';
 	import ProgressRing from './ProgressRing.svelte';
 
 	let { showProgress = true }: { showProgress?: boolean } = $props();
@@ -118,7 +118,7 @@
 		if (files.length === 0) return;
 		event.preventDefault();
 		toasts.info(
-			'Pasted image',
+			files.length === 1 ? 'Image pasted' : 'Images pasted',
 			`Uploading ${files.length} ${files.length === 1 ? 'image' : 'images'}…`,
 		);
 		void gallery.uploadFiles(files);

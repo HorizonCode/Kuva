@@ -1,8 +1,8 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import { isDocumentViewable } from '@kuva/doc-viewer';
 import type { PublicShareDTO } from '@kuva/shared';
-import { internalApiBaseUrl } from '$lib/server/api';
-import { fileMediaKind } from '$lib/file-preview';
+import { internalApiBaseUrl } from '#lib/server/api.ts';
+import { fileMediaKind } from '#lib/file-preview.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 const SHARE_KINDS = {
@@ -85,10 +85,16 @@ export const load: PageServerLoad = async ({
 	if (share.kind !== kind) error(404, 'Share not found');
 
 	setHeaders({ 'cache-control': 'private, no-store' });
-	if (share.previewDisabled && share.status === 'ready' && !share.locked && !share.oneTimePreview) {
+	if (
+		!share.private &&
+		share.previewDisabled &&
+		share.status === 'ready' &&
+		!share.locked &&
+		!share.oneTimePreview
+	) {
 		if (share.kind === 'link') {
 			if (!share.targetUrl) error(404, 'Share not found');
-			redirect(302, share.targetUrl);
+			redirect(302, share.targetUrl, { external: true });
 		}
 		const download = share.kind === 'image' || share.kind === 'text' ? '?download=1' : '';
 		redirect(302, `/${params.type}/${share.shortId}/raw${download}`);

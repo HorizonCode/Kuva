@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { instance } from '$lib/instance.svelte';
-	import { cn } from '$lib/utils';
+	import { instance } from '#lib/instance.svelte.ts';
+	import { cn } from '#lib/utils.ts';
 
 	let {
 		size = 30,

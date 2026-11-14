@@ -2,8 +2,8 @@
 	"name": "Kuva",
 	"short_name": "Kuva",
 	"description": "A self-hosted library for images, files, text pastes and links.",
-	"id": "/gallery",
-	"start_url": "/gallery",
+	"id": "/files",
+	"start_url": "/files",
 	"scope": "/",
 	"display": "standalone",
 	"background_color": "#11111b",
@@ -32,9 +32,9 @@
 			"icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
 		},
 		{
-			"name": "Gallery",
-			"short_name": "Gallery",
-			"url": "/gallery",
+			"name": "Files",
+			"short_name": "Files",
+			"url": "/files",
 			"icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
 		}
 	],

@@ -1,10 +1,10 @@
 <script lang="ts">
 	import type { InstanceSettingsDTO } from '@kuva/shared';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import { Separator } from '$lib/components/ui/separator';
-	import InstanceFontImport from '$lib/components/InstanceFontImport.svelte';
-	import InstanceFontPicker from '$lib/components/InstanceFontPicker.svelte';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { Separator } from '#lib/components/ui/separator/index.ts';
+	import InstanceFontImport from '#lib/components/InstanceFontImport.svelte';
+	import InstanceFontPicker from '#lib/components/InstanceFontPicker.svelte';
 
 	let { settings }: { settings: InstanceSettingsDTO } = $props();
 

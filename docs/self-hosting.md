@@ -95,8 +95,8 @@ What the compose stack does:
 - `clamav` — ClamAV virus scanner, started by default with signature data on named volume `kuva-clamav`.
 - `api` — migrations on boot, non-root Bun process, uploads on named volume `kuva-uploads` or the `UPLOADS_HOST_PATH` bind mount, health check `/api/health`; internal port `3001` only.
 - `cleanup` — separate non-root Bun worker that deletes expired uploads, files and quota usage on a schedule.
-- `web` — SvelteKit built with `svelte-adapter-bun`, health check `/healthz`; internal port `3000` only.
-- `caddy` — the only published service. It listens on `APP_PORT` (default `3001`), routes `/api`, `/t`, `/s`, `/og-card.png` and raw `.../raw` requests to the API, and share pages (`/i`, `/f`, `/p`, `/l`) plus everything else to the web app.
+- `web` — SvelteKit built with `@sveltejs/adapter-bun`, health check `/healthz`; internal port `3000` only.
+- `caddy` — the only published service. It listens on `APP_PORT` (default `3001`), routes `/api`, `/t`, `/og-card.png`, upload raw paths under `/i`, `/f` and `/p`, and folder raw/thumbnail paths under `/d` to the API, and share pages (`/i`, `/f`, `/p`, `/l`), folder pages (`/d`) plus everything else to the web app.
 
 Stop with `docker compose down`. This keeps all volumes and host bind directories. To remove everything (including images, database and outstanding invitations), use `docker compose down -v` — only when you mean it; a bind-mounted upload directory on the host is not removed.
 
@@ -174,41 +174,47 @@ The manual equivalent for the non-destructive path is `docker compose down --rem
 
 All variables are documented in [`.env.example`](../.env.example). The important ones:
 
-| Variable                                      | Default                          | Purpose                                                                                                     |
-| --------------------------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `BASE_URL`                                    | `http://localhost:3001`          | Fallback public app/API/image origin until one is set in Admin → Instance → Network.                        |
-| `WEB_ORIGIN`                                  | `http://localhost:3001`          | Fallback credentialed CORS + WebSocket origin. The stored public URL overrides both.                        |
-| `PUBLIC_API_URL`                              | empty                            | API base URL read by the web app. Empty means same-origin; proxy routes API paths.                          |
-| `INTERNAL_API_URL`                            | `http://api:3001`                | Server-side API origin used by SvelteKit share page loads and the unlock action. Dev sets it automatically. |
-| `APP_PORT`                                    | `3001`                           | The single published port for the bundled Caddy proxy.                                                      |
-| `DATABASE_URL`                                | —                                | PostgreSQL URL for the API. Required.                                                                       |
-| `TEST_DATABASE_URL`                           | —                                | Separate database for `bun test`.                                                                           |
-| `REDIS_URL`                                   | `redis://localhost:6379`         | DragonflyDB URL for invitation codes. Compose uses `redis://dragonfly:6379`.                                |
-| `DRAGONFLY_PORT` / `TEST_REDIS_URL`           | `6379` / DB `15`                 | Dev container port and the isolated Redis database used by tests.                                           |
-| `SESSION_SECRET`                              | —                                | Signs session/key hashes. Required in production; use `openssl rand -base64 48`.                            |
-| `STORAGE_PATH`                                | `./data/uploads`                 | Original and thumbnail directory. Compose overrides to `/data/uploads`.                                     |
-| `STORAGE_LOW_SPACE_PERCENT`                   | `90`                             | Admin warning threshold for uploads-volume usage. Must be between 1 and 100.                                |
-| `SMART_DEVICE`                                | empty                            | Optional uploads block device for SMART checks; empty resolves it from `STORAGE_PATH`.                      |
-| `SMART_DEVICE_TYPE`                           | empty                            | Optional smartctl `-d` type (`scsi`, `sat`, `ata`, `nvme`) when auto-detection fails.                       |
-| `SMART_CHECK_INTERVAL_MS`                     | `900000`                         | Background SMART check interval. A failing result raises an admin warning (minimum 60000).                  |
-| `UPLOADS_HOST_PATH`                           | empty                            | Docker-only host directory bind-mounted at `/data/uploads`; empty uses the `kuva-uploads` named volume.     |
-| `MAX_FILE_SIZE`                               | `26214400` (25 MiB)              | Per-file upload limit. Keep proxy body limits at least as large.                                            |
-| `STRIP_METADATA`                              | `true`                           | Re-encodes non-animated images to remove EXIF/GPS.                                                          |
-| `CLAMAV_ENABLED`                              | `true` in Compose, `false` local | Scan images and files with clamd; flagged uploads are quarantined and never published.                      |
-| `CLAMAV_HOST` / `CLAMAV_PORT`                 | `clamav` / `3310`                | clamd address. Compose uses the bundled `clamav` service; host installs usually use `127.0.0.1`.            |
-| `CLAMAV_TIMEOUT_MS`                           | `30000`                          | Scan timeout. A timeout or connection failure rejects the upload instead of storing it unscanned.           |
-| `FRESHCLAM_CHECKS`                            | `24`                             | Signature update checks per day in the bundled ClamAV container (24 = hourly).                              |
-| `DEFAULT_QUOTA_BYTES`                         | `5368709120` (5 GiB)             | Quota assigned to new users.                                                                                |
-| `SESSION_TTL_DAYS`                            | `30`                             | Session lifetime.                                                                                           |
-| `UPLOAD_RATE_LIMIT` / `UPLOAD_RATE_WINDOW_MS` | `30` / `60000`                   | Per-user upload limit.                                                                                      |
-| `LOGIN_RATE_LIMIT`                            | `10`                             | Failed sign-ins per IP+username per five minutes.                                                           |
-| `INVITATION_RATE_LIMIT`                       | `10`                             | Invitation-code checks per IP per five minutes.                                                             |
-| `EXPIRED_CLEANUP_INTERVAL_MS`                 | `60000`                          | How often the cleanup worker sweeps expired uploads.                                                        |
-| `EXPIRED_CLEANUP_BATCH_SIZE`                  | `100`                            | Expired uploads removed per database batch (1–1000).                                                        |
-| `INSTANCE_ID`                                 | random                           | Stable unique id per API replica for NOTIFY de-duplication.                                                 |
-| `NOTIFY_CHANNEL`                              | `kuva_events`                    | PostgreSQL channel for cross-instance realtime.                                                             |
+| Variable                                      | Default                          | Purpose                                                                                                       |
+| --------------------------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `BASE_URL`                                    | `http://localhost:3001`          | Fallback public app/API/image origin until one is set in Admin → Instance → Network.                          |
+| `WEB_ORIGIN`                                  | `http://localhost:3001`          | Fallback credentialed CORS + WebSocket origin. The stored public URL overrides both.                          |
+| `PUBLIC_API_URL`                              | empty                            | API base URL read by the web app. Empty means same-origin; proxy routes API paths.                            |
+| `INTERNAL_API_URL`                            | `http://api:3001`                | Server-side API origin used by SvelteKit share page loads and the unlock action. Dev sets it automatically.   |
+| `APP_PORT`                                    | `3001`                           | The single published port for the bundled Caddy proxy.                                                        |
+| `DATABASE_URL`                                | —                                | PostgreSQL URL for the API. Required.                                                                         |
+| `TEST_DATABASE_URL`                           | —                                | Separate database for `bun test`.                                                                             |
+| `REDIS_URL`                                   | `redis://localhost:6379`         | DragonflyDB URL for invitation codes. Compose uses `redis://dragonfly:6379`.                                  |
+| `DRAGONFLY_PORT` / `TEST_REDIS_URL`           | `6379` / DB `15`                 | Dev container port and the isolated Redis database used by tests.                                             |
+| `SESSION_SECRET`                              | —                                | Signs session/key hashes. Required in production; use `openssl rand -base64 48`.                              |
+| `STORAGE_PATH`                                | `./data/uploads`                 | Original and thumbnail directory. Compose overrides to `/data/uploads`.                                       |
+| `STORAGE_LOW_SPACE_PERCENT`                   | `90`                             | Admin warning threshold for uploads-volume usage. Must be between 1 and 100.                                  |
+| `SMART_DEVICE`                                | empty                            | Optional uploads block device for SMART checks; empty resolves it from `STORAGE_PATH`.                        |
+| `SMART_DEVICE_TYPE`                           | empty                            | Optional smartctl `-d` type (`scsi`, `sat`, `ata`, `nvme`) when auto-detection fails.                         |
+| `SMART_CHECK_INTERVAL_MS`                     | `900000`                         | Background SMART check interval. A failing result raises an admin warning (minimum 60000).                    |
+| `UPLOADS_HOST_PATH`                           | empty                            | Docker-only host directory bind-mounted at `/data/uploads`; empty uses the `kuva-uploads` named volume.       |
+| `MAX_FILE_SIZE`                               | `26214400` (25 MiB)              | Per-file upload limit. Keep proxy body limits at least as large.                                              |
+| `STRIP_METADATA`                              | `true`                           | Re-encodes non-animated images to remove EXIF/GPS.                                                            |
+| `CLAMAV_ENABLED`                              | `true` in Compose, `false` local | Scan images and files with clamd; flagged uploads are quarantined and never published.                        |
+| `CLAMAV_HOST` / `CLAMAV_PORT`                 | `clamav` / `3310`                | clamd address. Compose uses the bundled `clamav` service; host installs usually use `127.0.0.1`.              |
+| `CLAMAV_TIMEOUT_MS`                           | `30000`                          | Scan timeout. A timeout or connection failure rejects the upload instead of storing it unscanned.             |
+| `FRESHCLAM_CHECKS`                            | `24`                             | Signature update checks per day in the bundled ClamAV container (24 = hourly).                                |
+| `DEFAULT_QUOTA_BYTES`                         | `5368709120` (5 GiB)             | Quota assigned to new users.                                                                                  |
+| `SESSION_TTL_DAYS`                            | `30`                             | Session lifetime.                                                                                             |
+| `UPLOAD_RATE_LIMIT` / `UPLOAD_RATE_WINDOW_MS` | `30` / `60000`                   | Per-user upload limit.                                                                                        |
+| `LOGIN_RATE_LIMIT`                            | `10`                             | Failed sign-ins per IP+username per five minutes.                                                             |
+| `INVITATION_RATE_LIMIT`                       | `10`                             | Invitation-code checks per IP per five minutes.                                                               |
+| `EXPIRED_CLEANUP_INTERVAL_MS`                 | `60000`                          | How often the cleanup worker sweeps expired uploads.                                                          |
+| `EXPIRED_CLEANUP_BATCH_SIZE`                  | `100`                            | Expired uploads removed per database batch (1–1000).                                                          |
+| `PROCESSING_STALE_MINUTES`                    | `30`                             | Age after which an interrupted `processing` upload is marked failed and its reservation is released (5–1440). |
+| `UPLOAD_RECONCILE_INTERVAL_MS`                | `60000`                          | How often the API repairs upload counts and lifecycle history and replays recent snapshots (minimum 10000).   |
+| `UPLOAD_TOMBSTONE_TTL_MINUTES`                | `1440`                           | How long a permanent-deletion tombstone can be replayed before cleanup removes it (5–10080).                  |
+| `UPLOAD_TOMBSTONE_MAX_ROWS`                   | `10000`                          | Tombstone row cap enforced by cleanup; acknowledged markers are trimmed before pending ones.                  |
+| `INSTANCE_ID`                                 | random                           | Stable unique id per API replica for NOTIFY de-duplication.                                                   |
+| `NOTIFY_CHANNEL`                              | `kuva_events`                    | PostgreSQL channel for cross-instance realtime.                                                               |
 
 `NODE_ENV=production` makes `SESSION_SECRET` mandatory and prevents the development fallback. Cookies become `Secure` when the effective public origin uses `https://`.
+
+Permanent deletion writes a tombstone and a filesystem-deletion row atomically with the upload row removal. API replicas claim tombstones with a five-minute lease before publishing the delete event, so duplicate delivery is safe and a crashed replica does not strand the marker. The cleanup worker owns expiry, row-cap trimming and durable filesystem retries; the API reconciler does not delete tombstones. A failed unlink retries with backoff rather than being acknowledged, and the admin system page reports pending tombstones, the oldest pending timestamp and queued file cleanups.
 
 Kuva accepts every file type. Recognised PNG, JPEG, GIF, WebP, AVIF and SVG images are validated and get thumbnails; every other file is stored and shared as a regular download.
 
@@ -266,7 +272,7 @@ Invitation codes are stored only as SHA-256 hashes in DragonflyDB. Each one is s
 
 ## Reverse proxy
 
-The bundled Caddy service already provides the one-origin layout: it publishes `APP_PORT` and routes `/api`, `/i`, `/t`, `/f`, `/p`, `/s`, `/l`, `/og-card.png` and WebSocket upgrades to the API, and everything else to the web app. Set `BASE_URL` to the public HTTPS origin, or set the public origin in first-run setup/Admin → Instance → Network.
+The bundled Caddy service already provides the one-origin layout: it publishes `APP_PORT` and routes `/api` (including WebSocket upgrades), `/t`, `/og-card.png`, upload raw paths and folder raw/thumbnail paths to the API, while share and folder pages plus everything else go to the web app. Set `BASE_URL` to the public HTTPS origin, or set the public origin in first-run setup/Admin → Instance → Network.
 
 For a public domain, put a TLS-terminating proxy in front of the bundled Caddy and bind Caddy to loopback:
 
@@ -281,7 +287,7 @@ The outer proxy forwards all paths to `http://127.0.0.1:3001`; do not split `/ap
 
 The body limit must be at least `MAX_FILE_SIZE`. The examples use 30 MB, matching the bundled Caddyfile's limit for the default 25 MiB upload size; raise them together.
 
-Kuva's SvelteKit web app sends a `Link` response header listing the JavaScript and CSS chunks for the requested page. The largest app routes (`/upload` and `/gallery`) currently produce a header of roughly 4–5 KB. If the outer proxy's upstream response-header buffer is smaller, those routes return `502 Bad Gateway` while shorter pages still work. Set Nginx's `proxy_buffer_size` to at least 16 KB, keep Apache's `responsefieldsize` at 16 KB or more, and leave Caddy's `max_response_header` at its 10 MiB default.
+Kuva's SvelteKit web app sends a `Link` response header listing the JavaScript and CSS chunks for the requested page. The largest app routes (`/upload` and `/files`) currently produce a header of roughly 4–5 KB. If the outer proxy's upstream response-header buffer is smaller, those routes return `502 Bad Gateway` while shorter pages still work. Set Nginx's `proxy_buffer_size` to at least 16 KB, keep Apache's `responsefieldsize` at 16 KB or more, and leave Caddy's `max_response_header` at its 10 MiB default.
 
 ### Nginx
 
@@ -389,7 +395,7 @@ systemctl reload apache2
 
 `responsefieldsize` requires Apache HTTP Server 2.4.34 or newer.
 
-If you replace Caddy entirely, route `/api`, `/i`, `/t`, `/f`, `/p`, `/s`, `/l`, `/og-card.png` and `/api/ws` to the API, route everything else to the web app, and leave `PUBLIC_API_URL` empty.
+If you replace Caddy entirely, route `/api` (including `/api/ws`), `/t`, `/og-card.png`, `/i/<id>/raw`, `/f/<id>/raw`, `/p/<id>/raw` and `/d/<id>/raw|thumb/<uploadId>` to the API. Route the `/i`, `/f`, `/p`, `/l` and `/d` pages, plus everything else, to the web app, and leave `PUBLIC_API_URL` empty.
 
 ---
 
@@ -435,20 +441,20 @@ Test restores on a staging stack. A backup you have not restored is only a hope.
 
 ## Troubleshooting
 
-| Symptom                                       | Check                                                                                                                                                                     |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Uploads 404                                   | Confirm `/i`, `/t`, `/f`, `/p`, `/s`, `/l` and `/og-card.png` reach the API. The bundled Caddyfile does this; custom proxies must mirror it.                              |
-| WebSocket immediately disconnects             | Proxy must forward `Upgrade`/`Connection`, allow `/api/ws`, and use a long read timeout. Origin must match the public URL or `WEB_ORIGIN`.                                |
-| Login succeeds but next request is signed out | Use one public origin, matching Admin → Instance → Network or `BASE_URL`/`WEB_ORIGIN`, and leave `PUBLIC_API_URL` empty. Splitting origins breaks cookies and WebSockets. |
-| `http://localhost:3001` is dead               | Run `bun run dev`, which serves the web app on `:3001`; or start the Docker stack and open `APP_PORT` (default `3001`).                                                   |
-| `413` on uploads                              | Raise both `MAX_FILE_SIZE` and the proxy's body limit, then restart the stack.                                                                                            |
-| `502` on `/upload` or `/gallery`              | Raise the outer proxy's upstream response-header buffer; see [Reverse proxy](#reverse-proxy). Nginx defaults to 4 KB and needs at least 16 KB for Kuva's preload headers. |
-| Migrations fail                               | API container must include `apps/api/drizzle/meta/_journal.json`; run `bun run db:migrate` locally to inspect.                                                            |
-| Tests fail with missing `TEST_DATABASE_URL`   | Add it to `.env`; start `docker-compose.dev.yml`; ensure `kuva_test` exists.                                                                                              |
-| Port 5432 in use locally                      | Change `POSTGRES_PORT` and both database URLs to another port (for example `55432`).                                                                                      |
-| Real links point at localhost in production   | Set the public origin in Admin → Instance → Network or `BASE_URL`; links are generated at request time.                                                                   |
-| Expired files still use storage               | Check that the `cleanup` service is running; the API only hides expired shares until the worker deletes them.                                                             |
-| Invitations fail to load or register          | Check that DragonflyDB is running (`docker compose ps dragonfly`) and that `REDIS_URL` matches; dev compose exposes it on `DRAGONFLY_PORT`.                               |
+| Symptom                                       | Check                                                                                                                                                                                                                   |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Uploads or folder files 404                   | Confirm `/api`, `/t`, `/og-card.png`, upload raw paths and folder raw/thumbnail paths reach the API, and that share and folder pages reach the web app. The bundled Caddyfile does this; custom proxies must mirror it. |
+| WebSocket immediately disconnects             | Proxy must forward `Upgrade`/`Connection`, allow `/api/ws`, and use a long read timeout. Origin must match the public URL or `WEB_ORIGIN`.                                                                              |
+| Login succeeds but next request is signed out | Use one public origin, matching Admin → Instance → Network or `BASE_URL`/`WEB_ORIGIN`, and leave `PUBLIC_API_URL` empty. Splitting origins breaks cookies and WebSockets.                                               |
+| `http://localhost:3001` is dead               | Run `bun run dev`, which serves the web app on `:3001`; or start the Docker stack and open `APP_PORT` (default `3001`).                                                                                                 |
+| `413` on uploads                              | Raise both `MAX_FILE_SIZE` and the proxy's body limit, then restart the stack.                                                                                                                                          |
+| `502` on `/upload` or `/files`                | Raise the outer proxy's upstream response-header buffer; see [Reverse proxy](#reverse-proxy). Nginx defaults to 4 KB and needs at least 16 KB for Kuva's preload headers.                                               |
+| Migrations fail                               | API container must include `apps/api/drizzle/meta/_journal.json`; run `bun run db:migrate` locally to inspect.                                                                                                          |
+| Tests fail with missing `TEST_DATABASE_URL`   | Add it to `.env`; start `docker-compose.dev.yml`; ensure `kuva_test` exists.                                                                                                                                            |
+| Port 5432 in use locally                      | Change `POSTGRES_PORT` and both database URLs to another port (for example `55432`).                                                                                                                                    |
+| Real links point at localhost in production   | Set the public origin in Admin → Instance → Network or `BASE_URL`; links are generated at request time.                                                                                                                 |
+| Expired files still use storage               | Check that the `cleanup` service is running; the API only hides expired shares until the worker deletes them.                                                                                                           |
+| Invitations fail to load or register          | Check that DragonflyDB is running (`docker compose ps dragonfly`) and that `REDIS_URL` matches; dev compose exposes it on `DRAGONFLY_PORT`.                                                                             |
 
 ---
 

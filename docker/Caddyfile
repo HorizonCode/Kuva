@@ -15,6 +15,11 @@
 		reverse_proxy api:3001
 	}
 
+	@folderFiles path_regexp folderFiles ^/d/[^/]+/(raw|thumb)/[^/]+$
+	handle @folderFiles {
+		reverse_proxy api:3001
+	}
+
 	handle {
 		reverse_proxy web:3000
 	}

@@ -1,5 +1,5 @@
 import { DEFAULT_INSTANCE_SETTINGS, type InstanceSettingsDTO } from '@kuva/shared';
-import { getApi } from '$lib/api';
+import { getApi } from '#lib/api.ts';
 
 export const ssr = false;
 export const prerender = false;

@@ -10,7 +10,9 @@ import {
 	safeFilename,
 	timingSafeEqualHex,
 	type UploadDTO,
+	type UploadFailureCode,
 	type UploadKind,
+	type UploadLifecycleEvent,
 	type UploadListResponse,
 	type UploadResponse,
 	type UploadSource,
@@ -24,11 +26,19 @@ import {
 	db,
 	publishQuota,
 	readOriginalFile,
-	removeUploadFiles,
+	readRetainedSource,
+	removeOriginalFile,
+	removePublishedFiles,
+	removeRetainedSource,
 	removeThumbnail,
+	deleteQueuedUploadFiles,
+	deleteUploadsWithMarkers,
+	recordUploadDeletion,
+	uploadEvents,
 	uploads,
 	users,
 	writeOriginal,
+	writeRetainedSource,
 	writeThumbnail,
 	type UploadRow,
 	type UserRow,
@@ -48,9 +58,58 @@ import {
 	encryptShareContent,
 	encryptSharePayload,
 } from '../lib/share-crypto';
+import { assertFolderAccess } from './folders';
 import type { SystemStatsBroadcaster } from './stats';
 
 const generateShortId = customAlphabet(SHORT_ID_ALPHABET, SHORT_ID_LENGTH);
+
+/** Realtime delivery is best-effort; a committed upload must not fail because a socket is down. */
+async function publishBestEffort(
+	label: string,
+	publish: () => Promise<unknown>,
+	attempts = 3,
+): Promise<void> {
+	let lastError: unknown = null;
+	for (let attempt = 0; attempt < attempts; attempt += 1) {
+		try {
+			await publish();
+			return;
+		} catch (error) {
+			lastError = error;
+			if (attempt < attempts - 1) {
+				await new Promise((resolve) => setTimeout(resolve, 100 * 2 ** attempt));
+			}
+		}
+	}
+	console.error(`[kuva] failed to publish ${label}`, lastError);
+}
+
+interface UploadEventInput {
+	uploadId: string;
+	event: UploadLifecycleEvent;
+	status: UploadRow['status'];
+	scanStatus: UploadRow['scanStatus'];
+	failureCode?: string | null;
+	reason?: string | null;
+	actorUserId?: string | null;
+}
+
+/** Status history is diagnostic data; a history write must never fail the upload itself. */
+async function recordUploadEvent(input: UploadEventInput): Promise<void> {
+	try {
+		await db.insert(uploadEvents).values({
+			uploadId: input.uploadId,
+			event: input.event,
+			status: input.status,
+			scanStatus: input.scanStatus,
+			failureCode: input.failureCode ?? null,
+			reason: input.reason ?? null,
+			actorUserId: input.actorUserId ?? null,
+		});
+	} catch (error) {
+		console.error('[kuva] failed to record upload lifecycle event', error);
+	}
+}
 
 export interface UploadServiceDeps {
 	hub: RealtimeHub;
@@ -63,6 +122,7 @@ export interface SaveUploadInput {
 	originalName: string;
 	detected: DetectedImage;
 	source: UploadSource;
+	folderId?: string | null;
 	password?: string;
 	deleteOnRead?: boolean;
 	previewDisabled?: boolean;
@@ -77,6 +137,7 @@ export interface SaveFileUploadInput {
 	mimeType: string;
 	extension: string;
 	source: UploadSource;
+	folderId?: string | null;
 	password?: string;
 	deleteOnRead?: boolean;
 	previewDisabled?: boolean;
@@ -88,6 +149,7 @@ export interface SaveTextUploadInput {
 	user: UserRow;
 	text: string;
 	source: UploadSource;
+	folderId?: string | null;
 	password?: string;
 	deleteOnRead?: boolean;
 	previewDisabled?: boolean;
@@ -99,6 +161,7 @@ export interface SaveLinkUploadInput {
 	user: UserRow;
 	url: string;
 	source: UploadSource;
+	folderId?: string | null;
 	password?: string;
 	deleteOnRead?: boolean;
 	previewDisabled?: boolean;
@@ -108,6 +171,7 @@ export interface SaveLinkUploadInput {
 
 export interface UpdateShareInput {
 	name?: string;
+	favorite?: boolean;
 	shareDisabled?: boolean;
 	previewDisabled?: boolean;
 	expiresAt?: Date | null;
@@ -151,6 +215,7 @@ export interface DeleteActor {
 
 interface InsertUploadInput {
 	user: UserRow;
+	folderId?: string | null;
 	kind: UploadKind;
 	name: string;
 	originalName: string;
@@ -222,6 +287,7 @@ async function insertUploadRow(
 			.values({
 				shortId,
 				userId: input.user.id,
+				folderId: input.folderId ?? null,
 				kind: input.kind,
 				name: input.name.slice(0, 180),
 				originalName,
@@ -286,10 +352,17 @@ async function allocateUpload(
 		throw new ApiError(503, 'Could not allocate a file id. Please retry.', 'id_collision');
 	}
 
-	await deps.hub.publishToUser(
-		input.user.id,
-		createEvent('upload.created', { upload: toUploadDTO(row, config.baseUrl) }),
+	await recordUploadEvent({
+		uploadId: row.id,
+		event: 'created',
+		status: row.status,
+		scanStatus: row.scanStatus,
+	});
+	const created = createEvent('upload.created', { upload: toUploadDTO(row, config.baseUrl) });
+	await publishBestEffort('upload creation to uploader', () =>
+		deps.hub.publishToUser(input.user.id, created),
 	);
+	await publishBestEffort('upload creation to admins', () => deps.hub.publishToAdmins(created));
 	return { row, deleteToken };
 }
 
@@ -304,43 +377,95 @@ class QuarantinedUploadError extends ApiError {
 }
 
 /** Keep an audit row for the rejected upload but refund its storage reservation. */
+/** Source retention has a hard expiry even when the uploader never returns. */
+function retainedSourceDeadline(now = new Date()): Date {
+	return new Date(now.getTime() + config.retainedSourceTtlDays * 86_400_000);
+}
+
+/**
+ * Password-protected uploads cannot be retained safely: their originals are
+ * encrypted with a key derived from the share password, so an admin cannot
+ * rescan or reprocess them later. They keep the old fail/refund behaviour.
+ */
+function canRetainSource(row: UploadRow): boolean {
+	return (row.kind === 'image' || row.kind === 'file') && !row.passwordHash;
+}
+
+async function retainSource(row: UploadRow, source: Uint8Array): Promise<boolean> {
+	if (!canRetainSource(row)) return false;
+	try {
+		await writeRetainedSource(row.shortId, source);
+		return true;
+	} catch (error) {
+		console.error('[kuva] could not retain failed upload source', error);
+		return false;
+	}
+}
+
 async function quarantineUpload(
 	row: UploadRow,
 	user: UserRow,
 	deps: UploadServiceDeps,
 	signature: string | null,
+	source: Uint8Array,
 ): Promise<void> {
-	const [quarantined] = await db.transaction(async (tx) => {
-		const [updated] = await tx
-			.update(uploads)
-			// No bytes are stored, so the retention size is cleared to match the refund.
-			.set({
-				status: 'quarantined',
-				scanStatus: 'infected',
-				sizeBytes: 0,
-				updatedAt: new Date(),
-			})
-			.where(eq(uploads.id, row.id))
-			.returning();
-		await tx
-			.update(users)
-			.set({
-				storageUsedBytes: sql`GREATEST(0, ${users.storageUsedBytes} - ${Number(row.sizeBytes)})`,
-				updatedAt: new Date(),
-			})
-			.where(eq(users.id, row.userId));
-		return [updated];
-	});
-	if (!quarantined) throw new Error('Quarantined upload disappeared');
+	const retained = await retainSource(row, source);
+	let quarantined: UploadRow | undefined;
+	try {
+		[quarantined] = await db.transaction(async (tx) => {
+			const [updated] = await tx
+				.update(uploads)
+				.set({
+					status: 'quarantined',
+					scanStatus: 'infected',
+					statusReason: signature ?? 'Unknown signature',
+					failureCode: 'virus_detected',
+					sizeBytes: retained ? source.byteLength : 0,
+					retainedUntil: retained ? retainedSourceDeadline() : null,
+					updatedAt: new Date(),
+				})
+				.where(eq(uploads.id, row.id))
+				.returning();
+			if (!retained) {
+				await tx
+					.update(users)
+					.set({
+						storageUsedBytes: sql`GREATEST(0, ${users.storageUsedBytes} - ${Number(row.sizeBytes)})`,
+						updatedAt: new Date(),
+					})
+					.where(eq(users.id, row.userId));
+			}
+			return [updated];
+		});
+	} catch (error) {
+		if (retained) await removeRetainedSource(row.shortId);
+		throw error;
+	}
+	if (!quarantined) {
+		if (retained) await removeRetainedSource(row.shortId);
+		throw new Error('Quarantined upload disappeared');
+	}
 
+	await recordUploadEvent({
+		uploadId: row.id,
+		event: 'quarantined',
+		status: quarantined.status,
+		scanStatus: quarantined.scanStatus,
+		failureCode: quarantined.failureCode,
+		reason: quarantined.statusReason,
+	});
 	const upload = toUploadDTO(quarantined, config.baseUrl);
-	await deps.hub.publishToUser(row.userId, createEvent('upload.updated', { upload }));
-	await deps.hub.publishToAdmins(
-		createEvent('upload.quarantined', {
-			upload,
-			reason: signature ?? 'Unknown signature',
-			username: user.username,
-		}),
+	await publishBestEffort('quarantine update to uploader', () =>
+		deps.hub.publishToUser(row.userId, createEvent('upload.updated', { upload })),
+	);
+	await publishBestEffort('quarantine update to admins', () =>
+		deps.hub.publishToAdmins(
+			createEvent('upload.quarantined', {
+				upload,
+				reason: signature ?? 'Unknown signature',
+				username: user.username,
+			}),
+		),
 	);
 	await recordAudit({
 		actor: user,
@@ -351,34 +476,120 @@ async function quarantineUpload(
 		metadata: {
 			signature: signature ?? 'Unknown signature',
 			mimeType: row.mimeType,
-			sizeBytes: Number(row.sizeBytes),
+			sizeBytes: retained ? source.byteLength : 0,
+			retained,
 		},
 	});
-	await publishQuota(deps.hub, row.userId);
+	await publishBestEffort('quota after quarantine', () => publishQuota(deps.hub, row.userId));
 	deps.stats.publishSoon();
 }
 
-async function rollbackProcessingUpload(row: UploadRow, deps: UploadServiceDeps): Promise<void> {
-	await removeUploadFiles(row.shortId, row.extension);
+async function failProcessingUpload(
+	row: UploadRow,
+	deps: UploadServiceDeps,
+	reason: string,
+	failureCode: UploadFailureCode,
+	source: Uint8Array,
+): Promise<void> {
+	const retained = await retainSource(row, source);
+	let failed: UploadRow | null = null;
+	let refundBytes = 0;
 	try {
-		await db.transaction(async (tx) => {
-			await tx.delete(uploads).where(eq(uploads.id, row.id));
-			await tx
-				.update(users)
+		failed = await db.transaction(async (tx) => {
+			const [current] = await tx.select().from(uploads).where(eq(uploads.id, row.id)).for('update');
+			if (!current || current.status !== 'processing') return null;
+			const [updated] = await tx
+				.update(uploads)
 				.set({
-					storageUsedBytes: sql`GREATEST(0, ${users.storageUsedBytes} - ${Number(row.sizeBytes)})`,
+					status: 'failed',
+					statusReason: reason,
+					failureCode,
+					sizeBytes: retained ? source.byteLength : 0,
+					retainedUntil: retained ? retainedSourceDeadline() : null,
 					updatedAt: new Date(),
 				})
-				.where(eq(users.id, row.userId));
+				.where(eq(uploads.id, row.id))
+				.returning();
+			if (!updated) return null;
+			if (!retained) {
+				refundBytes = Number(current.sizeBytes);
+				await tx
+					.update(users)
+					.set({
+						storageUsedBytes: sql`GREATEST(0, ${users.storageUsedBytes} - ${refundBytes})`,
+						updatedAt: new Date(),
+					})
+					.where(eq(users.id, row.userId));
+			}
+			return updated;
 		});
 	} catch (error) {
-		console.error('[kuva] failed to roll back processing upload', error);
+		console.error('[kuva] failed to record processing failure', error);
 	}
-	await deps.hub.publishToUser(
-		row.userId,
-		createEvent('upload.deleted', { id: row.id, shortId: row.shortId }),
+	if (!failed) {
+		if (retained) await removeRetainedSource(row.shortId);
+		return;
+	}
+	await recordUploadEvent({
+		uploadId: failed.id,
+		event: 'failed',
+		status: failed.status,
+		scanStatus: failed.scanStatus,
+		failureCode: failed.failureCode,
+		reason,
+	});
+	// Keep the isolated retained copy; only remove any partially published files.
+	await removePublishedFiles(failed.shortId, failed.extension);
+	await publishBestEffort('failed upload removal to uploader', () =>
+		deps.hub.publishToUser(
+			row.userId,
+			createEvent('upload.deleted', { id: row.id, shortId: row.shortId }),
+		),
 	);
-	await publishQuota(deps.hub, row.userId);
+	await publishBestEffort('failed upload update to admins', () =>
+		deps.hub.publishToAdmins(
+			createEvent('upload.failed', {
+				id: failed.id,
+				status: 'failed',
+				statusReason: reason,
+				failureCode: failed.failureCode,
+				updatedAt: failed.updatedAt.toISOString(),
+				upload: toUploadDTO(failed, config.baseUrl),
+			}),
+		),
+	);
+	await recordAudit({
+		action: 'upload.processing_failed',
+		targetType: 'upload',
+		targetId: row.id,
+		targetLabel: row.name,
+		metadata: {
+			reason,
+			mimeType: row.mimeType,
+			sizeBytes: retained ? source.byteLength : refundBytes,
+			retained,
+		},
+	});
+	await publishBestEffort('quota after processing failure', () =>
+		publishQuota(deps.hub, row.userId),
+	);
+	deps.stats.publishSoon();
+}
+
+/** A committed ready row must remain successful even if realtime delivery is unavailable. */
+async function publishReadyUpload(
+	row: UploadRow,
+	userId: string,
+	deps: UploadServiceDeps,
+): Promise<void> {
+	const processed = createEvent('upload.processed', {
+		upload: toUploadDTO(row, config.baseUrl),
+	});
+	await publishBestEffort('upload completion to uploader', () =>
+		deps.hub.publishToUser(userId, processed),
+	);
+	await publishBestEffort('upload completion to admins', () => deps.hub.publishToAdmins(processed));
+	await publishBestEffort('quota after upload completion', () => publishQuota(deps.hub, userId));
 	deps.stats.publishSoon();
 }
 
@@ -389,16 +600,23 @@ async function markReady(
 ): Promise<UploadRow> {
 	const [readyRow] = await db
 		.update(uploads)
-		.set({ status: 'ready', scanStatus, updatedAt: new Date() })
+		.set({
+			status: 'ready',
+			scanStatus,
+			statusReason: null,
+			failureCode: null,
+			updatedAt: new Date(),
+		})
 		.where(eq(uploads.id, row.id))
 		.returning();
 	if (!readyRow) throw new Error('Upload disappeared while processing');
-	await deps.hub.publishToUser(
-		row.userId,
-		createEvent('upload.processed', { upload: toUploadDTO(readyRow, config.baseUrl) }),
-	);
-	await publishQuota(deps.hub, row.userId);
-	deps.stats.publishSoon();
+	await recordUploadEvent({
+		uploadId: readyRow.id,
+		event: 'ready',
+		status: readyRow.status,
+		scanStatus: readyRow.scanStatus,
+	});
+	await publishReadyUpload(readyRow, row.userId, deps);
 	return readyRow;
 }
 
@@ -418,10 +636,12 @@ export async function saveUpload(
 	input: SaveUploadInput,
 	deps: UploadServiceDeps,
 ): Promise<UploadResponse> {
+	if (input.folderId) await assertFolderAccess(input.user.id, input.folderId);
 	const protection = await prepareProtection(input.password);
 	const { row, deleteToken } = await allocateUpload(
 		{
 			user: input.user,
+			folderId: input.folderId ?? null,
 			kind: 'image',
 			name: safeFilename(input.originalName),
 			originalName: input.originalName,
@@ -440,15 +660,18 @@ export async function saveUpload(
 		deps,
 	);
 
-	await deps.hub.publishToUser(
-		input.user.id,
-		createEvent('upload.processing', { upload: toUploadDTO(row, config.baseUrl) }),
+	const processing = createEvent('upload.processing', { upload: toUploadDTO(row, config.baseUrl) });
+	await publishBestEffort('processing update to uploader', () =>
+		deps.hub.publishToUser(input.user.id, processing),
+	);
+	await publishBestEffort('processing update to admins', () =>
+		deps.hub.publishToAdmins(processing),
 	);
 
 	try {
 		const scan = await scanUpload(input.buffer);
 		if (!scan.clean) {
-			await quarantineUpload(row, input.user, deps, scan.signature);
+			await quarantineUpload(row, input.user, deps, scan.signature, input.buffer);
 			throw new QuarantinedUploadError();
 		}
 
@@ -475,6 +698,8 @@ export async function saveUpload(
 					thumbHeight: processed.thumbHeight,
 					status: 'ready',
 					scanStatus: scan.scanned ? 'clean' : 'unscanned',
+					statusReason: null,
+					failureCode: null,
 					updatedAt: new Date(),
 				})
 				.where(eq(uploads.id, row.id))
@@ -495,18 +720,23 @@ export async function saveUpload(
 			return updated;
 		});
 
-		const readyDTO: UploadDTO = toUploadDTO(readyRow, config.baseUrl);
-		await deps.hub.publishToUser(
-			input.user.id,
-			createEvent('upload.processed', { upload: readyDTO }),
-		);
-		await publishQuota(deps.hub, input.user.id);
-		deps.stats.publishSoon();
-
+		await recordUploadEvent({
+			uploadId: readyRow.id,
+			event: 'ready',
+			status: readyRow.status,
+			scanStatus: readyRow.scanStatus,
+		});
+		await publishReadyUpload(readyRow, input.user.id, deps);
 		return responseFor(readyRow, deleteToken);
 	} catch (error) {
 		if (error instanceof QuarantinedUploadError) throw error;
-		await rollbackProcessingUpload(row, deps);
+		await failProcessingUpload(
+			row,
+			deps,
+			error instanceof ApiError ? error.message : 'Image processing failed.',
+			'image_processing_failed',
+			input.buffer,
+		);
 		if (error instanceof ApiError) throw error;
 		console.error('[kuva] upload processing failed', error);
 		throw new ApiError(
@@ -521,10 +751,12 @@ export async function saveFileUpload(
 	input: SaveFileUploadInput,
 	deps: UploadServiceDeps,
 ): Promise<UploadResponse> {
+	if (input.folderId) await assertFolderAccess(input.user.id, input.folderId);
 	const protection = await prepareProtection(input.password);
 	const { row, deleteToken } = await allocateUpload(
 		{
 			user: input.user,
+			folderId: input.folderId ?? null,
 			kind: 'file',
 			name: safeFilename(input.originalName),
 			originalName: input.originalName,
@@ -543,15 +775,18 @@ export async function saveFileUpload(
 		deps,
 	);
 
-	await deps.hub.publishToUser(
-		input.user.id,
-		createEvent('upload.processing', { upload: toUploadDTO(row, config.baseUrl) }),
+	const processing = createEvent('upload.processing', { upload: toUploadDTO(row, config.baseUrl) });
+	await publishBestEffort('processing update to uploader', () =>
+		deps.hub.publishToUser(input.user.id, processing),
+	);
+	await publishBestEffort('processing update to admins', () =>
+		deps.hub.publishToAdmins(processing),
 	);
 
 	try {
 		const scan = await scanUpload(input.buffer);
 		if (!scan.clean) {
-			await quarantineUpload(row, input.user, deps, scan.signature);
+			await quarantineUpload(row, input.user, deps, scan.signature, input.buffer);
 			throw new QuarantinedUploadError();
 		}
 
@@ -561,7 +796,13 @@ export async function saveFileUpload(
 		return responseFor(readyRow, deleteToken);
 	} catch (error) {
 		if (error instanceof QuarantinedUploadError) throw error;
-		await rollbackProcessingUpload(row, deps);
+		await failProcessingUpload(
+			row,
+			deps,
+			error instanceof ApiError ? error.message : 'The file could not be saved.',
+			'file_processing_failed',
+			input.buffer,
+		);
 		if (error instanceof ApiError) throw error;
 		console.error('[kuva] file upload failed', error);
 		throw new ApiError(422, 'The file could not be saved.', 'processing_failed');
@@ -572,6 +813,7 @@ export async function saveTextUpload(
 	input: SaveTextUploadInput,
 	deps: UploadServiceDeps,
 ): Promise<UploadResponse> {
+	if (input.folderId) await assertFolderAccess(input.user.id, input.folderId);
 	const protection = await prepareProtection(input.password);
 	const text = input.text.replaceAll('\r\n', '\n');
 	if (text.trim().length === 0) {
@@ -587,6 +829,7 @@ export async function saveTextUpload(
 	const { row, deleteToken } = await allocateUpload(
 		{
 			user: input.user,
+			folderId: input.folderId ?? null,
 			kind: 'text',
 			name,
 			originalName: `paste-${new Date().toISOString().slice(0, 10)}.txt`,
@@ -616,6 +859,7 @@ export async function saveLinkUpload(
 	input: SaveLinkUploadInput,
 	deps: UploadServiceDeps,
 ): Promise<UploadResponse> {
+	if (input.folderId) await assertFolderAccess(input.user.id, input.folderId);
 	const protection = await prepareProtection(input.password);
 	let target: URL;
 	try {
@@ -635,6 +879,7 @@ export async function saveLinkUpload(
 	const { row, deleteToken } = await allocateUpload(
 		{
 			user: input.user,
+			folderId: input.folderId ?? null,
 			kind: 'link',
 			name,
 			originalName: target.hostname,
@@ -685,6 +930,7 @@ export async function listUploads(
 		: undefined;
 	const conditions = [eq(uploads.userId, userId)];
 	conditions.push(options.trash ? isNotNull(uploads.deletedAt) : isNull(uploads.deletedAt));
+	conditions.push(sql`${uploads.status} <> 'failed'`);
 	if (searchCondition) conditions.push(searchCondition);
 	const tag = options.tag?.trim().toLowerCase();
 	if (tag) conditions.push(sql`${uploads.tags} @> ARRAY[${tag}]::text[]`);
@@ -765,12 +1011,15 @@ export function hasReachedDownloadLimit(row: UploadRow): boolean {
 }
 
 /** Public delivery helper: expired shares behave as if they no longer exist. */
-export async function findPublicUploadByShortId(shortId: string): Promise<UploadRow | null> {
+export async function findPublicUploadByShortId(
+	shortId: string,
+	viewerId: string | null = null,
+): Promise<UploadRow | null> {
 	const row = await findUploadByShortId(shortId);
 	return row &&
 		!row.deletedAt &&
-		row.status !== 'quarantined' &&
-		!row.shareDisabled &&
+		row.status === 'ready' &&
+		(!row.shareDisabled || row.userId === viewerId) &&
 		!isUploadExpired(row) &&
 		!hasReachedDownloadLimit(row)
 		? row
@@ -808,6 +1057,7 @@ export async function consumeUploadOnce(row: UploadRow, deps: UploadServiceDeps)
 			.where(and(eq(uploads.id, row.id), eq(uploads.deleteOnRead, true), isNull(uploads.deletedAt)))
 			.returning();
 		if (!deleted) return null;
+		await recordUploadDeletion(tx, [deleted]);
 		await tx
 			.update(users)
 			.set({
@@ -819,7 +1069,7 @@ export async function consumeUploadOnce(row: UploadRow, deps: UploadServiceDeps)
 	});
 	if (!claimed) return false;
 
-	await removeUploadFiles(claimed.shortId, claimed.extension);
+	await deleteQueuedUploadFiles([claimed]);
 	await deps.hub.publishToUser(
 		claimed.userId,
 		createEvent('upload.deleted', { id: claimed.id, shortId: claimed.shortId }),
@@ -835,18 +1085,17 @@ async function deleteAuthorizedRows(
 ): Promise<UploadRow[]> {
 	if (rows.length === 0) return [];
 
-	const groups = new Map<string, number>();
-	for (const row of rows) {
-		groups.set(row.userId, (groups.get(row.userId) ?? 0) + Number(row.sizeBytes));
-	}
-
-	await db.transaction(async (tx) => {
-		await tx.delete(uploads).where(
-			inArray(
-				uploads.id,
-				rows.map((row) => row.id),
-			),
+	const deleted = await db.transaction(async (tx) => {
+		const removed = await deleteUploadsWithMarkers(
+			tx,
+			rows.map((row) => row.id),
 		);
+		if (removed.length === 0) return [];
+
+		const groups = new Map<string, number>();
+		for (const row of removed) {
+			groups.set(row.userId, (groups.get(row.userId) ?? 0) + Number(row.sizeBytes));
+		}
 		for (const [userId, total] of groups) {
 			await tx
 				.update(users)
@@ -856,20 +1105,23 @@ async function deleteAuthorizedRows(
 				})
 				.where(eq(users.id, userId));
 		}
+		return removed;
 	});
+	if (deleted.length === 0) return [];
 
-	for (const row of rows) {
-		await removeUploadFiles(row.shortId, row.extension);
-		await deps.hub.publishToUser(
-			row.userId,
-			createEvent('upload.deleted', { id: row.id, shortId: row.shortId }),
+	await deleteQueuedUploadFiles(deleted);
+	for (const row of deleted) {
+		const event = createEvent('upload.deleted', { id: row.id, shortId: row.shortId });
+		await publishBestEffort('upload deletion to uploader', () =>
+			deps.hub.publishToUser(row.userId, event),
 		);
+		await publishBestEffort('upload deletion to admins', () => deps.hub.publishToAdmins(event));
 	}
-	for (const userId of groups.keys()) {
-		await publishQuota(deps.hub, userId);
+	for (const userId of new Set(deleted.map((row) => row.userId))) {
+		await publishBestEffort('quota after upload deletion', () => publishQuota(deps.hub, userId));
 	}
 	deps.stats.publishSoon();
-	return rows;
+	return deleted;
 }
 
 export async function deleteUploadsForActor(
@@ -901,10 +1153,18 @@ async function moveToTrash(rows: UploadRow[], deps: UploadServiceDeps): Promise<
 		)
 		.returning();
 	for (const row of updated) {
-		await deps.hub.publishToUser(
-			row.userId,
-			createEvent('upload.trashed', { upload: toUploadDTO(row, config.baseUrl) }),
+		await recordUploadEvent({
+			uploadId: row.id,
+			event: 'trashed',
+			status: row.status,
+			scanStatus: row.scanStatus,
+			reason: 'Moved to trash',
+		});
+		const event = createEvent('upload.trashed', { upload: toUploadDTO(row, config.baseUrl) });
+		await publishBestEffort('trash update to uploader', () =>
+			deps.hub.publishToUser(row.userId, event),
 		);
+		await publishBestEffort('trash update to admins', () => deps.hub.publishToAdmins(event));
 	}
 	deps.stats.publishSoon();
 	return updated;
@@ -939,6 +1199,46 @@ export async function trashUploadForActor(
 	return updated;
 }
 
+export async function restoreUploadsForActor(
+	ids: string[],
+	actor: DeleteActor,
+	deps: UploadServiceDeps,
+): Promise<UploadRow[]> {
+	const uniqueIds = [...new Set(ids)].slice(0, 100);
+	if (uniqueIds.length === 0) return [];
+	const rows = await db.select().from(uploads).where(inArray(uploads.id, uniqueIds));
+	const allowed = rows.filter(
+		(row) => (actor.role === 'admin' || row.userId === actor.id) && row.deletedAt !== null,
+	);
+	if (allowed.length === 0) throw notFound('No matching uploads were found.');
+	const updated = await db
+		.update(uploads)
+		.set({ deletedAt: null, updatedAt: new Date() })
+		.where(
+			inArray(
+				uploads.id,
+				allowed.map((row) => row.id),
+			),
+		)
+		.returning();
+	for (const row of updated) {
+		await recordUploadEvent({
+			uploadId: row.id,
+			event: 'restored',
+			status: row.status,
+			scanStatus: row.scanStatus,
+			reason: 'Restored from trash',
+		});
+		const restored = createEvent('upload.restored', { upload: toUploadDTO(row, config.baseUrl) });
+		await publishBestEffort('restore update to uploader', () =>
+			deps.hub.publishToUser(row.userId, restored),
+		);
+		await publishBestEffort('restore update to admins', () => deps.hub.publishToAdmins(restored));
+	}
+	deps.stats.publishSoon();
+	return updated;
+}
+
 export async function restoreUploadForActor(
 	id: string,
 	actor: DeleteActor,
@@ -948,18 +1248,547 @@ export async function restoreUploadForActor(
 	if (!row) throw notFound('Upload not found.');
 	if (actor.role !== 'admin' && row.userId !== actor.id) throw forbidden();
 	if (!row.deletedAt) return row;
-	const [updated] = await db
-		.update(uploads)
-		.set({ deletedAt: null, updatedAt: new Date() })
-		.where(and(eq(uploads.id, id), isNotNull(uploads.deletedAt)))
-		.returning();
+	const [updated] = await restoreUploadsForActor([id], actor, deps);
 	if (!updated) throw notFound('Upload not found.');
-	await deps.hub.publishToUser(
-		updated.userId,
-		createEvent('upload.restored', { upload: toUploadDTO(updated, config.baseUrl) }),
+	return updated;
+}
+
+export interface RescanResult {
+	upload: UploadDTO;
+	quarantined: boolean;
+}
+
+export interface RetryRetainedResult {
+	upload: UploadDTO;
+	released: boolean;
+	message: string;
+}
+
+async function publishRetainedUpdate(row: UploadRow, deps: UploadServiceDeps): Promise<void> {
+	const event = createEvent('upload.updated', { upload: toUploadDTO(row, config.baseUrl) });
+	await publishBestEffort('retained upload update to uploader', () =>
+		deps.hub.publishToUser(row.userId, event),
+	);
+	await publishBestEffort('retained upload update to admins', () =>
+		deps.hub.publishToAdmins(event),
+	);
+}
+
+export async function retryRetainedUploadForAdmin(
+	id: string,
+	actor: Pick<UserRow, 'id' | 'username' | 'role'>,
+	deps: UploadServiceDeps,
+): Promise<RetryRetainedResult> {
+	const row = await findUploadById(id);
+	if (!row) throw notFound('Upload not found.');
+	if (row.deletedAt) {
+		throw new ApiError(409, 'Restore this upload before retrying it.', 'upload_trashed');
+	}
+	if (row.status !== 'failed' && row.status !== 'quarantined') {
+		throw new ApiError(409, 'Only failed or quarantined uploads can be retried.', 'not_retryable');
+	}
+	if (row.kind !== 'image' && row.kind !== 'file') {
+		throw new ApiError(409, 'Only stored images and files can be retried.', 'not_scannable');
+	}
+	if (row.passwordHash) {
+		throw new ApiError(
+			409,
+			'Password-protected uploads are encrypted at rest and cannot be retried.',
+			'protected_upload',
+		);
+	}
+	if (
+		!row.retainedUntil ||
+		row.retainedUntil.getTime() <= Date.now() ||
+		Number(row.sizeBytes) <= 0
+	) {
+		throw new ApiError(
+			409,
+			'No retained source is available for this upload.',
+			'no_retained_source',
+		);
+	}
+
+	const sourceFile = await readRetainedSource(row.shortId);
+	if (!sourceFile) {
+		throw new ApiError(
+			409,
+			'The retained source is missing. The upload cannot be retried.',
+			'retained_source_missing',
+		);
+	}
+	const source = new Uint8Array(await sourceFile.arrayBuffer());
+	if (source.byteLength === 0) {
+		throw new ApiError(
+			409,
+			'The retained source is empty. The upload cannot be retried.',
+			'retained_source_missing',
+		);
+	}
+
+	const originalStatus = row.status;
+	const claimed = await db.transaction(async (tx) => {
+		const [current] = await tx.select().from(uploads).where(eq(uploads.id, row.id)).for('update');
+		if (!current) throw notFound('Upload not found.');
+		if (current.deletedAt) {
+			throw new ApiError(409, 'Restore this upload before retrying it.', 'upload_trashed');
+		}
+		if (
+			(current.status !== 'failed' && current.status !== 'quarantined') ||
+			!current.retainedUntil ||
+			current.retainedUntil.getTime() <= Date.now() ||
+			Number(current.sizeBytes) <= 0
+		) {
+			throw new ApiError(
+				409,
+				'This upload changed or its retained source expired.',
+				'upload_changed',
+			);
+		}
+		const [next] = await tx
+			.update(uploads)
+			.set({ status: 'processing', updatedAt: new Date() })
+			.where(eq(uploads.id, current.id))
+			.returning();
+		if (!next) throw notFound('Upload not found.');
+		return next;
+	});
+
+	await recordUploadEvent({
+		uploadId: claimed.id,
+		event: 'retried',
+		status: claimed.status,
+		scanStatus: claimed.scanStatus,
+		reason: 'Administrator requested reprocessing of the retained source.',
+		actorUserId: actor.id,
+	});
+
+	let scan: Awaited<ReturnType<typeof scanUpload>>;
+	try {
+		scan = await scanUpload(source);
+	} catch (error) {
+		const [restored] = await db
+			.update(uploads)
+			.set({ status: originalStatus, updatedAt: new Date() })
+			.where(and(eq(uploads.id, claimed.id), eq(uploads.status, 'processing')))
+			.returning();
+		if (restored) {
+			await recordUploadEvent({
+				uploadId: restored.id,
+				event: 'retried',
+				status: restored.status,
+				scanStatus: restored.scanStatus,
+				reason: 'Retry stopped because the virus scanner was unavailable.',
+				actorUserId: actor.id,
+			});
+			await publishRetainedUpdate(restored, deps);
+		}
+		await recordAudit({
+			actor,
+			action: 'admin.upload_retried',
+			targetType: 'upload',
+			targetId: row.id,
+			targetLabel: row.name,
+			metadata: { result: 'scanner_unavailable' },
+		});
+		throw error;
+	}
+
+	if (!scan.scanned) {
+		const [restored] = await db
+			.update(uploads)
+			.set({ status: originalStatus, updatedAt: new Date() })
+			.where(and(eq(uploads.id, claimed.id), eq(uploads.status, 'processing')))
+			.returning();
+		if (restored) {
+			await recordUploadEvent({
+				uploadId: restored.id,
+				event: 'retried',
+				status: restored.status,
+				scanStatus: restored.scanStatus,
+				reason: 'Retry stopped because the virus scanner is disabled or unavailable.',
+				actorUserId: actor.id,
+			});
+			await publishRetainedUpdate(restored, deps);
+		}
+		await recordAudit({
+			actor,
+			action: 'admin.upload_retried',
+			targetType: 'upload',
+			targetId: row.id,
+			targetLabel: row.name,
+			metadata: { result: 'scanner_unavailable' },
+		});
+		throw new ApiError(
+			503,
+			'The virus scanner is unavailable. The source remains isolated and was not released.',
+			'scanner_unavailable',
+		);
+	}
+
+	if (!scan.clean) {
+		const [quarantined] = await db
+			.update(uploads)
+			.set({
+				status: 'quarantined',
+				scanStatus: 'infected',
+				statusReason: scan.signature ?? 'Unknown signature',
+				failureCode: 'virus_detected',
+				updatedAt: new Date(),
+			})
+			.where(and(eq(uploads.id, claimed.id), eq(uploads.status, 'processing')))
+			.returning();
+		if (!quarantined) throw notFound('Upload not found.');
+		await recordUploadEvent({
+			uploadId: quarantined.id,
+			event: 'quarantined',
+			status: quarantined.status,
+			scanStatus: quarantined.scanStatus,
+			failureCode: quarantined.failureCode,
+			reason: `Retry scan still detected: ${quarantined.statusReason ?? 'unknown signature'}`,
+			actorUserId: actor.id,
+		});
+		await publishRetainedUpdate(quarantined, deps);
+		await recordAudit({
+			actor,
+			action: 'admin.upload_retried',
+			targetType: 'upload',
+			targetId: quarantined.id,
+			targetLabel: quarantined.name,
+			metadata: { result: 'infected', signature: quarantined.statusReason },
+		});
+		deps.stats.publishSoon();
+		return {
+			upload: toUploadDTO(quarantined, config.baseUrl),
+			released: false,
+			message: 'The scanner still flags this source. It remains quarantined and is not available.',
+		};
+	}
+
+	let original: Uint8Array;
+	let extension = claimed.extension;
+	let mimeType = claimed.mimeType;
+	let processedSize = source.byteLength;
+	let width = claimed.width;
+	let height = claimed.height;
+	let thumbWidth = claimed.thumbWidth;
+	let thumbHeight = claimed.thumbHeight;
+	try {
+		if (claimed.kind === 'image') {
+			const detected = detectImageType(source);
+			if (!detected) {
+				throw new ApiError(422, 'The retained source is no longer a valid image.', 'invalid_image');
+			}
+			const processed = await processImage(source, detected, config.stripMetadata);
+			original = processed.original;
+			extension = processed.extension;
+			mimeType = processed.mimeType;
+			processedSize = processed.sizeBytes;
+			width = processed.width;
+			height = processed.height;
+			thumbWidth = processed.thumbWidth;
+			thumbHeight = processed.thumbHeight;
+			await writeOriginal(claimed.shortId, extension, original);
+			if (!claimed.deleteOnRead) await writeThumbnail(claimed.shortId, processed.thumbnail);
+		} else {
+			original = source;
+			await writeOriginal(claimed.shortId, extension, original);
+		}
+	} catch (error) {
+		await removePublishedFiles(claimed.shortId, claimed.extension);
+		if (extension !== claimed.extension) await removePublishedFiles(claimed.shortId, extension);
+		const reason =
+			error instanceof ApiError ? error.message : 'The retained source could not be reprocessed.';
+		const failureCode =
+			claimed.kind === 'image' ? 'image_processing_failed' : 'file_processing_failed';
+		const [failed] = await db
+			.update(uploads)
+			.set({
+				status: 'failed',
+				scanStatus: 'clean',
+				statusReason: reason,
+				failureCode,
+				updatedAt: new Date(),
+			})
+			.where(and(eq(uploads.id, claimed.id), eq(uploads.status, 'processing')))
+			.returning();
+		if (failed) {
+			await recordUploadEvent({
+				uploadId: failed.id,
+				event: 'failed',
+				status: failed.status,
+				scanStatus: failed.scanStatus,
+				failureCode: failed.failureCode,
+				reason,
+				actorUserId: actor.id,
+			});
+			await publishRetainedUpdate(failed, deps);
+			await recordAudit({
+				actor,
+				action: 'admin.upload_retried',
+				targetType: 'upload',
+				targetId: failed.id,
+				targetLabel: failed.name,
+				metadata: { result: 'processing_failed', reason },
+			});
+			deps.stats.publishSoon();
+			return {
+				upload: toUploadDTO(failed, config.baseUrl),
+				released: false,
+				message:
+					'The source passed the scan but could not be reprocessed. It remains isolated and is not available.',
+			};
+		}
+		throw error;
+	}
+
+	let ready: UploadRow | null = null;
+	try {
+		ready = await db.transaction(async (tx) => {
+			const [current] = await tx
+				.select()
+				.from(uploads)
+				.where(eq(uploads.id, claimed.id))
+				.for('update');
+			if (!current || current.status !== 'processing' || current.deletedAt) {
+				throw new ApiError(409, 'The upload changed while it was being retried.', 'upload_changed');
+			}
+			const [updated] = await tx
+				.update(uploads)
+				.set({
+					status: 'ready',
+					scanStatus: 'clean',
+					statusReason: null,
+					failureCode: null,
+					retainedUntil: null,
+					sizeBytes: processedSize,
+					mimeType,
+					extension,
+					width,
+					height,
+					thumbWidth,
+					thumbHeight,
+					updatedAt: new Date(),
+				})
+				.where(eq(uploads.id, current.id))
+				.returning();
+			if (!updated) throw notFound('Upload not found.');
+			const delta = processedSize - Number(current.sizeBytes);
+			if (delta !== 0) {
+				await tx
+					.update(users)
+					.set({
+						storageUsedBytes: sql`GREATEST(0, ${users.storageUsedBytes} + ${delta})`,
+						updatedAt: new Date(),
+					})
+					.where(eq(users.id, current.userId));
+			}
+			return updated;
+		});
+	} catch (error) {
+		await removePublishedFiles(claimed.shortId, extension);
+		if (extension !== claimed.extension)
+			await removePublishedFiles(claimed.shortId, claimed.extension);
+		throw error;
+	}
+
+	await removeRetainedSource(ready.shortId);
+	if (extension !== claimed.extension) await removeOriginalFile(ready.shortId, claimed.extension);
+	await recordUploadEvent({
+		uploadId: ready.id,
+		event: 'released',
+		status: ready.status,
+		scanStatus: ready.scanStatus,
+		reason: 'Retained source passed a clean scan and was reprocessed.',
+		actorUserId: actor.id,
+	});
+	await recordAudit({
+		actor,
+		action: 'admin.upload_retried',
+		targetType: 'upload',
+		targetId: ready.id,
+		targetLabel: ready.name,
+		metadata: { result: 'released', scanStatus: ready.scanStatus },
+	});
+	await publishReadyUpload(ready, ready.userId, deps);
+	return {
+		upload: toUploadDTO(ready, config.baseUrl),
+		released: true,
+		message: 'The source passed a clean scan and is available again.',
+	};
+}
+
+/** Re-runs the scanner against a locally stored, unencrypted ready upload. */
+export async function rescanUploadForAdmin(
+	id: string,
+	actor: Pick<UserRow, 'id' | 'username' | 'role'>,
+	deps: UploadServiceDeps,
+): Promise<RescanResult> {
+	const row = await findUploadById(id);
+	if (!row) throw notFound('Upload not found.');
+	if (row.status !== 'ready') {
+		throw new ApiError(409, 'Only ready uploads can be rescanned.', 'not_ready');
+	}
+	if (row.deletedAt) {
+		throw new ApiError(409, 'Restore this upload before rescanning it.', 'upload_trashed');
+	}
+	if (row.kind !== 'image' && row.kind !== 'file') {
+		throw new ApiError(409, 'Only stored images and files can be rescanned.', 'not_scannable');
+	}
+	if (row.passwordHash) {
+		throw new ApiError(
+			409,
+			'Password-protected files are encrypted at rest and cannot be rescanned.',
+			'protected_upload',
+		);
+	}
+	const file = await readOriginalFile(row.shortId, row.extension);
+	if (!file) {
+		throw new ApiError(409, 'The stored file is missing.', 'storage_missing');
+	}
+	const source = new Uint8Array(await file.arrayBuffer());
+	const scan = await scanUpload(source);
+	if (!scan.scanned) {
+		throw new ApiError(
+			503,
+			'The virus scanner is unavailable. Try again once it is reachable.',
+			'scanner_unavailable',
+		);
+	}
+
+	if (scan.clean) {
+		const [updated] = await db
+			.update(uploads)
+			.set({ scanStatus: 'clean', statusReason: null, failureCode: null, updatedAt: new Date() })
+			.where(eq(uploads.id, row.id))
+			.returning();
+		if (!updated) throw notFound('Upload not found.');
+		await recordUploadEvent({
+			uploadId: updated.id,
+			event: 'rescanned',
+			status: updated.status,
+			scanStatus: updated.scanStatus,
+			actorUserId: actor.id,
+		});
+		const event = createEvent('upload.updated', {
+			upload: toUploadDTO(updated, config.baseUrl),
+		});
+		await publishBestEffort('rescan update to uploader', () =>
+			deps.hub.publishToUser(updated.userId, event),
+		);
+		await publishBestEffort('rescan update to admins', () => deps.hub.publishToAdmins(event));
+		await recordAudit({
+			actor,
+			action: 'admin.upload_rescanned',
+			targetType: 'upload',
+			targetId: updated.id,
+			targetLabel: updated.name,
+			metadata: { result: 'clean' },
+		});
+		return { upload: toUploadDTO(updated, config.baseUrl), quarantined: false };
+	}
+
+	const retained = await retainSource(row, source);
+	let quarantined: UploadRow | undefined;
+	try {
+		[quarantined] = await db.transaction(async (tx) => {
+			const [current] = await tx.select().from(uploads).where(eq(uploads.id, row.id)).for('update');
+			if (!current) throw notFound('Upload not found.');
+			if (current.status !== 'ready') {
+				throw new ApiError(409, 'The upload changed while it was being scanned.', 'upload_changed');
+			}
+			const [updated] = await tx
+				.update(uploads)
+				.set({
+					status: 'quarantined',
+					scanStatus: 'infected',
+					statusReason: scan.signature ?? 'Unknown signature',
+					failureCode: 'virus_detected',
+					sizeBytes: retained ? source.byteLength : 0,
+					retainedUntil: retained ? retainedSourceDeadline() : null,
+					updatedAt: new Date(),
+				})
+				.where(eq(uploads.id, row.id))
+				.returning();
+			if (!updated) throw notFound('Upload not found.');
+			if (retained) {
+				const delta = source.byteLength - Number(current.sizeBytes);
+				if (delta !== 0) {
+					await tx
+						.update(users)
+						.set({
+							storageUsedBytes: sql`GREATEST(0, ${users.storageUsedBytes} + ${delta})`,
+							updatedAt: new Date(),
+						})
+						.where(eq(users.id, current.userId));
+				}
+			} else {
+				await tx
+					.update(users)
+					.set({
+						storageUsedBytes: sql`GREATEST(0, ${users.storageUsedBytes} - ${Number(current.sizeBytes)})`,
+						updatedAt: new Date(),
+					})
+					.where(eq(users.id, current.userId));
+			}
+			return [updated];
+		});
+	} catch (error) {
+		if (retained) await removeRetainedSource(row.shortId);
+		throw error;
+	}
+	if (!quarantined) {
+		if (retained) await removeRetainedSource(row.shortId);
+		throw notFound('Upload not found.');
+	}
+
+	// The public original and thumbnail are no longer served once quarantined.
+	await removePublishedFiles(quarantined.shortId, quarantined.extension);
+	await recordUploadEvent({
+		uploadId: quarantined.id,
+		event: 'quarantined',
+		status: quarantined.status,
+		scanStatus: quarantined.scanStatus,
+		failureCode: quarantined.failureCode,
+		reason: quarantined.statusReason,
+		actorUserId: actor.id,
+	});
+	const [owner] = await db
+		.select({ username: users.username })
+		.from(users)
+		.where(eq(users.id, quarantined.userId))
+		.limit(1);
+	const dto = toUploadDTO(quarantined, config.baseUrl);
+	await publishBestEffort('rescan quarantine to uploader', () =>
+		deps.hub.publishToUser(quarantined.userId, createEvent('upload.updated', { upload: dto })),
+	);
+	await publishBestEffort('rescan quarantine to admins', () =>
+		deps.hub.publishToAdmins(
+			createEvent('upload.quarantined', {
+				upload: dto,
+				reason: quarantined.statusReason ?? 'Unknown signature',
+				username: owner?.username ?? 'Unknown',
+			}),
+		),
+	);
+	await recordAudit({
+		actor,
+		action: 'upload.quarantined',
+		targetType: 'upload',
+		targetId: quarantined.id,
+		targetLabel: quarantined.name,
+		metadata: {
+			result: 'infected',
+			signature: quarantined.statusReason,
+			rescanned: true,
+			retained,
+		},
+	});
+	await publishBestEffort('quota after rescan quarantine', () =>
+		publishQuota(deps.hub, quarantined.userId),
 	);
 	deps.stats.publishSoon();
-	return updated;
+	return { upload: dto, quarantined: true };
 }
 
 export async function purgeUploadForActor(
@@ -1039,6 +1868,7 @@ export async function updateUpload(
 	if (actor.role !== 'admin' && row.userId !== actor.id) throw forbidden();
 	if (
 		input.name === undefined &&
+		input.favorite === undefined &&
 		input.shareDisabled === undefined &&
 		input.previewDisabled === undefined &&
 		input.expiresAt === undefined &&
@@ -1052,6 +1882,7 @@ export async function updateUpload(
 	const updates: {
 		updatedAt: Date;
 		name?: string;
+		favorite?: boolean;
 		shareDisabled?: boolean;
 		previewDisabled?: boolean;
 		expiresAt?: Date | null;
@@ -1075,6 +1906,7 @@ export async function updateUpload(
 		}
 		updates.name = cleanName;
 	}
+	if (input.favorite !== undefined) updates.favorite = input.favorite;
 	if (input.shareDisabled !== undefined) updates.shareDisabled = input.shareDisabled;
 	if (input.tags !== undefined) updates.tags = normalizeTags(input.tags);
 	if (input.previewDisabled !== undefined) updates.previewDisabled = input.previewDisabled;
@@ -1248,7 +2080,11 @@ export async function updateUpload(
 		await removeThumbnail(row.shortId).catch(() => undefined);
 	}
 	const dto = toUploadDTO(updated, config.baseUrl);
-	await deps.hub.publishToUser(updated.userId, createEvent('upload.updated', { upload: dto }));
+	const event = createEvent('upload.updated', { upload: dto });
+	await publishBestEffort('upload update to uploader', () =>
+		deps.hub.publishToUser(updated.userId, event),
+	);
+	await publishBestEffort('upload update to admins', () => deps.hub.publishToAdmins(event));
 	return dto;
 }
 
@@ -1266,9 +2102,7 @@ export async function cleanupUploadsForDeletedUser(
 	rows: UploadRow[],
 	deps: UploadServiceDeps,
 ): Promise<void> {
-	for (const row of rows) {
-		await removeUploadFiles(row.shortId, row.extension);
-	}
+	await deleteQueuedUploadFiles(rows);
 	deps.stats.publishSoon();
 }
 

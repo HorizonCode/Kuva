@@ -11,14 +11,14 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { Eye, EyeOff, FileText, Fingerprint, Radio, ShieldCheck } from '@lucide/svelte';
-	import { auth } from '$lib/auth.svelte';
-	import { solveCaptcha } from '$lib/captcha';
-	import Button from '$lib/components/Button.svelte';
-	import { Button as UiButton } from '$lib/components/ui/button';
-	import Logo from '$lib/components/Logo.svelte';
-	import { instance } from '$lib/instance.svelte';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
+	import { auth } from '#lib/auth.svelte.ts';
+	import { solveCaptcha } from '#lib/captcha.ts';
+	import Button from '#lib/components/Button.svelte';
+	import { Button as UiButton } from '#lib/components/ui/button/index.ts';
+	import Logo from '#lib/components/Logo.svelte';
+	import { instance } from '#lib/instance.svelte.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
 
 	let username = $state('');
 	let password = $state('');
@@ -40,7 +40,7 @@
 	function nextPath(): string {
 		const raw = page.url.searchParams.get('next');
 		if (raw && raw.startsWith('/') && !raw.startsWith('//')) return raw;
-		return '/gallery';
+		return '/files';
 	}
 
 	function cancelVisualCheck(): void {
@@ -102,13 +102,13 @@
 			const user = await auth.init(true);
 			if (user) {
 				await goto(user.mustChangePassword ? '/change-password' : nextPath(), {
-					replaceState: true,
+					replace: true,
 				});
 				return;
 			}
 			needsSetup = await auth.needsSetup();
 			if (needsSetup) {
-				await goto('/setup', { replaceState: true });
+				await goto('/setup', { replace: true });
 				return;
 			}
 			passkeySupported =
@@ -134,7 +134,7 @@
 				return;
 			}
 			await goto(auth.user?.mustChangePassword ? '/change-password' : nextPath(), {
-				replaceState: true,
+				replace: true,
 			});
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : 'Unable to sign in.';
@@ -151,7 +151,7 @@
 		try {
 			await auth.loginWithPasskey();
 			await goto(auth.user?.mustChangePassword ? '/change-password' : nextPath(), {
-				replaceState: true,
+				replace: true,
 			});
 		} catch (cause) {
 			const name = cause instanceof DOMException ? cause.name : '';
@@ -174,7 +174,7 @@
 		try {
 			await auth.verifyTwoFactor(challenge.challengeToken, code.trim());
 			await goto(auth.user?.mustChangePassword ? '/change-password' : nextPath(), {
-				replaceState: true,
+				replace: true,
 			});
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : 'Unable to verify that code.';
@@ -308,76 +308,76 @@
 							</button>
 						</div>
 					{:else}
-					<div class="space-y-1.5">
-						<Label for="username">Username</Label>
-						<Input
-							id="username"
-							class="h-11"
-							bind:value={username}
-							type="text"
-							autocomplete="username"
-							autocapitalize="none"
-							spellcheck="false"
-							placeholder="your-username"
-							required
-						/>
-					</div>
-					<div>
-						<div class="mb-1.5 flex items-center justify-between">
-							<Label class="mb-0" for="password">Password</Label>
-						</div>
-						<div class="relative">
+						<div class="space-y-1.5">
+							<Label for="username">Username</Label>
 							<Input
-								id="password"
-								class="h-11 pr-11"
-								bind:value={password}
-								type={showPassword ? 'text' : 'password'}
-								autocomplete="current-password"
-								placeholder="••••••••"
+								id="username"
+								class="h-11"
+								bind:value={username}
+								type="text"
+								autocomplete="username"
+								autocapitalize="none"
+								spellcheck="false"
+								placeholder="your-username"
 								required
 							/>
-							<UiButton
-								variant="ghost"
-								size="icon-sm"
-								class="absolute top-1/2 right-1.5 -translate-y-1/2"
-								aria-label={showPassword ? 'Hide password' : 'Show password'}
-								onclick={() => (showPassword = !showPassword)}
-							>
-								{#if showPassword}
-									<EyeOff class="size-4" />
-								{:else}
-									<Eye class="size-4" />
-								{/if}
-							</UiButton>
 						</div>
-					</div>
-					<CaptchaBox
-						status={captchaStatus}
-						error={captchaError}
-						disabled={submitting}
-						visual={captchaVisual}
-						onverify={() => void runCaptcha()}
-						onvisualanswer={answerVisualCheck}
-					/>
+						<div>
+							<div class="mb-1.5 flex items-center justify-between">
+								<Label class="mb-0" for="password">Password</Label>
+							</div>
+							<div class="relative">
+								<Input
+									id="password"
+									class="h-11 pr-11"
+									bind:value={password}
+									type={showPassword ? 'text' : 'password'}
+									autocomplete="current-password"
+									placeholder="••••••••"
+									required
+								/>
+								<UiButton
+									variant="ghost"
+									size="icon-sm"
+									class="absolute top-1/2 right-1.5 -translate-y-1/2"
+									aria-label={showPassword ? 'Hide password' : 'Show password'}
+									onclick={() => (showPassword = !showPassword)}
+								>
+									{#if showPassword}
+										<EyeOff class="size-4" />
+									{:else}
+										<Eye class="size-4" />
+									{/if}
+								</UiButton>
+							</div>
+						</div>
+						<CaptchaBox
+							status={captchaStatus}
+							error={captchaError}
+							disabled={submitting}
+							visual={captchaVisual}
+							onverify={() => void runCaptcha()}
+							onvisualanswer={answerVisualCheck}
+						/>
 					{/if}
 					{#if challenge}
-					<Button
-						type="submit"
-						class="w-full"
-						loading={submitting}
-						disabled={submitting || code.trim().length < 6}
-					>
-						Verify code
-					</Button>
+						<Button
+							type="submit"
+							class="w-full"
+							loading={submitting}
+							disabled={submitting || code.trim().length < 6}
+						>
+							Verify code
+						</Button>
 					{:else}
-					<Button
-						type="submit"
-						class="w-full"
-						loading={submitting}
-						disabled={submitting || captchaStatus === 'checking' || !username || !password}
-					>
-						Sign in
-					</Button>
+						<Button
+							type="submit"
+							class="w-full"
+							loading={submitting}
+							disabled={submitting || captchaStatus === 'checking' || !username || !password}
+						>
+							Sign in
+						</Button>
 					{/if}
 				</form>
 

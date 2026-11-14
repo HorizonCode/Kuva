@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { cn } from '$lib/utils';
+	import { cn } from '#lib/utils.ts';
 
 	let {
 		code,
@@ -15,7 +15,7 @@
 		let cancelled = false;
 		highlighted = null;
 
-		void import('$lib/highlight').then(({ highlightCode, resolveLanguage }) => {
+		void import('#lib/highlight.ts').then(({ highlightCode, resolveLanguage }) => {
 			const language = resolveLanguage(source, name);
 			const html = highlightCode(source, language);
 			if (!cancelled) highlighted = html;

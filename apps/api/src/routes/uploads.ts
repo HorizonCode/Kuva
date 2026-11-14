@@ -83,6 +83,11 @@ function readSource(request: Request, authenticatedWithSession: boolean): Upload
 	return authenticatedWithSession ? 'web' : 'api';
 }
 
+function readFolderId(request: Request): string | null {
+	const value = request.headers.get('x-kuva-folder-id')?.trim();
+	return value || null;
+}
+
 function readShareOptions(request: Request): {
 	password?: string;
 	deleteOnRead: boolean;
@@ -347,6 +352,7 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 					mimeType: body.mimeType ?? 'application/octet-stream',
 					sizeBytes: body.sizeBytes,
 					source: readSource(request, uploadMethod === 'session'),
+					folderId: readFolderId(request),
 				});
 				set.status = 201;
 				return {
@@ -538,6 +544,7 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 					params.id,
 					{
 						name: body.name,
+						favorite: body.favorite,
 						shareDisabled: body.shareDisabled,
 						previewDisabled: body.previewDisabled,
 						expiresAt: readUpdateExpiry(body.expiresAt),
@@ -556,6 +563,7 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 				params: t.Object({ id: t.String() }),
 				body: t.Object({
 					name: t.Optional(t.String({ minLength: 1, maxLength: 180 })),
+					favorite: t.Optional(t.Boolean()),
 					shareDisabled: t.Optional(t.Boolean()),
 					previewDisabled: t.Optional(t.Boolean()),
 					expiresAt: t.Optional(t.Union([t.String({ maxLength: 64 }), t.Null()])),
@@ -695,6 +703,7 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 				const buffer = new Uint8Array(await file.arrayBuffer());
 				const detected = detectImageType(buffer);
 				const share = readShareOptions(request);
+				const folderId = readFolderId(request);
 				const source = readSource(request, principal.method === 'session');
 				const originalName = file.name || (detected ? `upload.${detected.extension}` : 'file.bin');
 				const result = detected
@@ -705,6 +714,7 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 								originalName,
 								detected,
 								source,
+								folderId,
 								...share,
 							},
 							deps,
@@ -717,6 +727,7 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 								mimeType: file.type || 'application/octet-stream',
 								extension: extensionFromName(originalName),
 								source,
+								folderId,
 								...share,
 							},
 							deps,
@@ -748,6 +759,7 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 
 				const originalName = file.name || 'file.bin';
 				const share = readShareOptions(request);
+				const folderId = readFolderId(request);
 				const result = await saveFileUpload(
 					{
 						user: principal.user,
@@ -756,6 +768,7 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 						mimeType: file.type || 'application/octet-stream',
 						extension: extensionFromName(originalName),
 						source: readSource(request, principal.method === 'session'),
+						folderId,
 						...share,
 					},
 					deps,
@@ -777,11 +790,13 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 
 				const text = await readTextPayload(request);
 				const share = readShareOptions(request);
+				const folderId = readFolderId(request);
 				const result = await saveTextUpload(
 					{
 						user: principal.user,
 						text,
 						source: readSource(request, principal.method === 'session'),
+						folderId,
 						...share,
 					},
 					deps,
@@ -799,11 +814,13 @@ export function createUploadRoutes(deps: UploadRouteDeps) {
 				assertUploadRate(deps, principal.user.id, set);
 
 				const share = readShareOptions(request);
+				const folderId = readFolderId(request);
 				const result = await saveLinkUpload(
 					{
 						user: principal.user,
 						url: await readUrlPayload(request),
 						source: readSource(request, principal.method === 'session'),
+						folderId,
 						...share,
 					},
 					deps,

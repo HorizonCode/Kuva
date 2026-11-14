@@ -3,18 +3,18 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import type { Snippet } from 'svelte';
-	import { BookOpen, Images, LogOut, Settings, Shield, Upload } from '@lucide/svelte';
-	import { auth } from '$lib/auth.svelte';
-	import Logo from '$lib/components/Logo.svelte';
-	import QuotaBar from '$lib/components/QuotaBar.svelte';
-	import UploadOverlay from '$lib/components/UploadOverlay.svelte';
-	import { Button as UiButton } from '$lib/components/ui/button';
-	import { apiDocsUrl } from '$lib/api';
-	import { gallery } from '$lib/realtime/gallery.svelte';
-	import { admin } from '$lib/realtime/admin.svelte';
-	import { startRealtime, stopRealtime } from '$lib/realtime/start';
-	import { cn } from '$lib/utils';
-	import { instance } from '$lib/instance.svelte';
+	import { BookOpen, FolderOpen, LogOut, Settings, Shield, Upload } from '@lucide/svelte';
+	import { auth } from '#lib/auth.svelte.ts';
+	import Logo from '#lib/components/Logo.svelte';
+	import QuotaBar from '#lib/components/QuotaBar.svelte';
+	import UploadOverlay from '#lib/components/UploadOverlay.svelte';
+	import { Button as UiButton } from '#lib/components/ui/button/index.ts';
+	import { apiDocsUrl } from '#lib/api.ts';
+	import { gallery } from '#lib/realtime/gallery.svelte.ts';
+	import { admin } from '#lib/realtime/admin.svelte.ts';
+	import { startRealtime, stopRealtime } from '#lib/realtime/start.ts';
+	import { cn } from '#lib/utils.ts';
+	import { instance } from '#lib/instance.svelte.ts';
 
 	let { children }: { children: Snippet } = $props();
 	let ready = $state(false);
@@ -23,7 +23,7 @@
 	let pathname = $derived(page.url.pathname);
 
 	const navItems = $derived([
-		{ href: '/gallery', label: 'Gallery', icon: Images },
+		{ href: '/files', label: 'Files', icon: FolderOpen },
 		{ href: '/upload', label: 'Upload', icon: Upload },
 		{ href: '/settings', label: 'Settings', icon: Settings },
 		...(auth.isAdmin ? [{ href: '/admin', label: 'Admin', icon: Shield }] : []),
@@ -45,12 +45,12 @@
 			if (!user) {
 				redirecting = true;
 				const next = `${window.location.pathname}${window.location.search}`;
-				await goto(`/login?next=${encodeURIComponent(next)}`, { replaceState: true });
+				await goto(`/login?next=${encodeURIComponent(next)}`, { replace: true });
 				return;
 			}
 			if (user.mustChangePassword) {
 				redirecting = true;
-				await goto('/change-password', { replaceState: true });
+				await goto('/change-password', { replace: true });
 				return;
 			}
 			startRealtime();
@@ -65,12 +65,12 @@
 		if (auth.user?.mustChangePassword) {
 			redirecting = true;
 			stopRealtime();
-			void goto('/change-password', { replaceState: true });
+			void goto('/change-password', { replace: true });
 			return;
 		}
 		if (ready && !auth.user) {
 			redirecting = true;
-			void goto('/login', { replaceState: true });
+			void goto('/login', { replace: true });
 		}
 	});
 
@@ -108,7 +108,7 @@
 			aria-label="Primary"
 		>
 			<div class="flex h-16 items-center px-4">
-				<Logo href="/gallery" size={26} />
+				<Logo href="/files" size={26} />
 			</div>
 
 			<nav class="flex-1 overflow-y-auto px-3 pt-3" aria-label="Main navigation">
@@ -199,7 +199,7 @@
 		<header
 			class="vt-mobile-header glass sticky top-0 z-30 flex h-14 items-center justify-between border-x-0 border-t-0 border-b border-white/[0.055] px-4 lg:hidden"
 		>
-			<Logo href="/gallery" size={28} />
+			<Logo href="/files" size={28} />
 			<div class="flex items-center gap-3">
 				{#if auth.user}
 					<UiButton
@@ -229,17 +229,69 @@
 						<div class="skeleton h-12 w-64 rounded-2xl"></div>
 						<div class="skeleton h-3 w-80 rounded"></div>
 					</div>
-					<div class="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-4">
-						{#each Array(8) as _, index (index)}
-							<div class="card overflow-hidden">
-								<div class="skeleton aspect-[4/3] w-full"></div>
-								<div class="space-y-2 p-3.5">
-									<div class="skeleton h-3 w-3/4 rounded"></div>
-									<div class="skeleton h-2.5 w-1/2 rounded"></div>
+					{#if pathname === '/files' || pathname.startsWith('/files/')}
+						<div class="grid gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
+							<aside class="hidden lg:block">
+								<div class="border-surface1/45 bg-mantle/45 rounded-xl border p-2">
+									<div class="skeleton h-8 w-full rounded-lg"></div>
+									<div class="skeleton h-8 w-full rounded-lg"></div>
+									<div class="bg-surface1/40 my-1 h-px"></div>
+									<div class="skeleton h-8 w-full rounded-lg"></div>
+								</div>
+							</aside>
+							<div class="min-w-0">
+								<div class="flex items-center justify-between gap-3">
+									<div class="skeleton h-4 w-40 rounded"></div>
+									<div class="skeleton h-8 w-28 rounded-lg"></div>
+								</div>
+								<div class="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+									<div class="skeleton h-9 flex-1 rounded-lg"></div>
+									<div class="flex gap-2">
+										<div class="skeleton h-9 w-32 rounded-lg"></div>
+										<div class="skeleton h-9 w-32 rounded-lg"></div>
+									</div>
+								</div>
+								<div class="border-surface1/45 bg-mantle/35 mt-3 overflow-hidden rounded-xl border">
+									<div
+										class="hidden grid-cols-[16px_minmax(0,1fr)_110px_150px_72px] gap-3 border-b border-white/[0.06] px-4 py-2.5 sm:grid"
+									>
+										<div class="skeleton size-4 rounded"></div>
+										<div class="skeleton h-2.5 w-12 rounded"></div>
+										<div class="skeleton h-2.5 w-8 rounded"></div>
+										<div class="skeleton h-2.5 w-14 rounded"></div>
+										<div class="skeleton ml-auto h-2.5 w-12 rounded"></div>
+									</div>
+									{#each Array(8) as _, index (index)}
+										<div
+											class="flex items-center gap-3 border-b border-white/[0.045] px-3 py-3 last:border-0 sm:px-4"
+										>
+											<div class="skeleton size-4 shrink-0 rounded"></div>
+											<div class="skeleton size-9 shrink-0 rounded-lg"></div>
+											<div class="min-w-0 flex-1 space-y-1.5">
+												<div class="skeleton h-3 w-2/5 rounded"></div>
+												<div class="skeleton h-2.5 w-1/4 rounded"></div>
+											</div>
+											<div class="skeleton hidden h-2.5 w-14 shrink-0 rounded sm:block"></div>
+											<div class="skeleton hidden h-2.5 w-24 shrink-0 rounded sm:block"></div>
+											<div class="skeleton size-8 shrink-0 rounded-lg"></div>
+										</div>
+									{/each}
 								</div>
 							</div>
-						{/each}
-					</div>
+						</div>
+					{:else}
+						<div class="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-4">
+							{#each Array(8) as _, index (index)}
+								<div class="card overflow-hidden">
+									<div class="skeleton aspect-[4/3] w-full"></div>
+									<div class="space-y-2 p-3.5">
+										<div class="skeleton h-3 w-3/4 rounded"></div>
+										<div class="skeleton h-2.5 w-1/2 rounded"></div>
+									</div>
+								</div>
+							{/each}
+						</div>
+					{/if}
 				</div>
 			{/if}
 		</main>

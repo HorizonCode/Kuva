@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { tweened } from 'svelte/motion';
 	import { cubicOut } from 'svelte/easing';
-	import { prefersReducedMotion } from '$lib/utils';
+	import { prefersReducedMotion } from '#lib/utils.ts';
 
 	let {
 		value,

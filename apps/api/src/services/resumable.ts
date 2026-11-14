@@ -19,11 +19,8 @@ import {
 } from '@kuva/lib';
 import { detectImageType } from '../lib/image';
 import { ApiError, forbidden, notFound } from '../lib/errors';
-import {
-	saveFileUpload,
-	saveUpload,
-	type UploadServiceDeps,
-} from './uploads';
+import { assertFolderAccess } from './folders';
+import { saveFileUpload, saveUpload, type UploadServiceDeps } from './uploads';
 
 export interface CreateResumableUploadInput {
 	user: UserRow;
@@ -32,6 +29,7 @@ export interface CreateResumableUploadInput {
 	mimeType: string;
 	sizeBytes: number;
 	source: UploadSource;
+	folderId?: string | null;
 }
 
 export interface ResumableShareOptions {
@@ -66,7 +64,11 @@ function assertActiveSession(row: UploadSessionRow | undefined, userId: string):
 		throw new ApiError(409, 'This upload is already being finalized.', 'upload_session_completed');
 	}
 	if (sessionExpired(row)) {
-		throw new ApiError(410, 'This upload session expired. Start the upload again.', 'upload_session_expired');
+		throw new ApiError(
+			410,
+			'This upload session expired. Start the upload again.',
+			'upload_session_expired',
+		);
 	}
 	return row;
 }
@@ -74,6 +76,7 @@ function assertActiveSession(row: UploadSessionRow | undefined, userId: string):
 export async function createResumableUpload(
 	input: CreateResumableUploadInput,
 ): Promise<UploadSessionRow> {
+	if (input.folderId) await assertFolderAccess(input.user.id, input.folderId);
 	const sizeBytes = Math.trunc(input.sizeBytes);
 	if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 1) {
 		throw new ApiError(422, 'The uploaded file is empty.', 'empty_file');
@@ -91,6 +94,7 @@ export async function createResumableUpload(
 		.insert(uploadSessions)
 		.values({
 			userId: input.user.id,
+			folderId: input.folderId ?? null,
 			kind: input.kind,
 			originalName,
 			mimeType: input.mimeType.slice(0, 80) || 'application/octet-stream',
@@ -110,10 +114,7 @@ export async function createResumableUpload(
 	return row;
 }
 
-export async function getResumableUpload(
-	id: string,
-	userId: string,
-): Promise<UploadSessionRow> {
+export async function getResumableUpload(id: string, userId: string): Promise<UploadSessionRow> {
 	const [row] = await db.select().from(uploadSessions).where(eq(uploadSessions.id, id)).limit(1);
 	return assertActiveSession(row, userId);
 }
@@ -125,7 +126,11 @@ export async function appendResumableChunk(
 	data: Uint8Array,
 ): Promise<number> {
 	if (!Number.isSafeInteger(offset) || offset < 0) {
-		throw new ApiError(422, 'Upload-Offset must be a non-negative integer.', 'invalid_upload_offset');
+		throw new ApiError(
+			422,
+			'Upload-Offset must be a non-negative integer.',
+			'invalid_upload_offset',
+		);
 	}
 	if (data.byteLength === 0) {
 		throw new ApiError(422, 'The upload chunk is empty.', 'empty_chunk');
@@ -210,18 +215,31 @@ export async function completeResumableUpload(
 		if (!row) throw notFound('Upload session not found.');
 		if (row.userId !== user.id) throw forbidden();
 		if (row.completedAt) {
-			throw new ApiError(409, 'This upload is already being finalized.', 'upload_session_completed');
+			throw new ApiError(
+				409,
+				'This upload is already being finalized.',
+				'upload_session_completed',
+			);
 		}
 		if (sessionExpired(row)) {
-			throw new ApiError(410, 'This upload session expired. Start the upload again.', 'upload_session_expired');
+			throw new ApiError(
+				410,
+				'This upload session expired. Start the upload again.',
+				'upload_session_expired',
+			);
 		}
-		throw new ApiError(409, 'Upload all chunks before completing this upload.', 'upload_incomplete');
+		throw new ApiError(
+			409,
+			'Upload all chunks before completing this upload.',
+			'upload_incomplete',
+		);
 	}
 
 	let buffer: Uint8Array;
 	try {
 		const file = await readUploadSessionFile(claimed.id);
-		if (!file) throw new ApiError(410, 'The upload session file is missing.', 'upload_session_missing');
+		if (!file)
+			throw new ApiError(410, 'The upload session file is missing.', 'upload_session_missing');
 		buffer = new Uint8Array(await file.arrayBuffer());
 		if (buffer.byteLength !== claimed.sizeBytes) {
 			throw new ApiError(409, 'The upload is incomplete.', 'upload_incomplete');
@@ -243,6 +261,7 @@ export async function completeResumableUpload(
 					user,
 					buffer,
 					originalName: claimed.originalName,
+					folderId: claimed.folderId,
 					detected,
 					source: claimed.source,
 					...share,
@@ -255,6 +274,7 @@ export async function completeResumableUpload(
 					user,
 					buffer,
 					originalName: claimed.originalName,
+					folderId: claimed.folderId,
 					mimeType: claimed.mimeType,
 					extension: claimed.extension,
 					source: claimed.source,
@@ -272,9 +292,12 @@ export async function completeResumableUpload(
 		throw error;
 	}
 
-	await db.delete(uploadSessions).where(eq(uploadSessions.id, claimed.id)).catch((error) => {
-		console.error('[kuva] failed to delete completed upload session', error);
-	});
+	await db
+		.delete(uploadSessions)
+		.where(eq(uploadSessions.id, claimed.id))
+		.catch((error) => {
+			console.error('[kuva] failed to delete completed upload session', error);
+		});
 	await removeUploadSessionFile(claimed.id).catch(() => undefined);
 	return response;
 }

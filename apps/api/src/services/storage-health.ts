@@ -6,6 +6,7 @@ import {
 	db,
 	instanceSettings,
 	listOriginalFiles,
+	listRetainedFiles,
 	listThumbnailFiles,
 	uploads,
 } from '@kuva/lib';
@@ -35,7 +36,9 @@ export function normalizeTrashRetentionDays(value: number): number {
 	return value;
 }
 
-export async function saveStorageSettings(input: { trashRetentionDays: number }): Promise<StorageSettings> {
+export async function saveStorageSettings(input: {
+	trashRetentionDays: number;
+}): Promise<StorageSettings> {
 	const trashRetentionDays = normalizeTrashRetentionDays(input.trashRetentionDays);
 	const [row] = await db
 		.insert(instanceSettings)
@@ -76,14 +79,13 @@ export async function inspectUploadDisk(): Promise<StorageDiskHealth | null> {
 		totalBytes,
 		usedBytes,
 		availableBytes: Math.max(0, availableBytes),
-		usedPercent:
-			totalBytes > 0 ? Math.min(100, Math.max(0, (usedBytes / totalBytes) * 100)) : 0,
+		usedPercent: totalBytes > 0 ? Math.min(100, Math.max(0, (usedBytes / totalBytes) * 100)) : 0,
 	};
 }
 
 /** Compares the local disk layout with upload rows without modifying anything. */
 export async function inspectStorageHealth(): Promise<StorageHealth> {
-	const [rows, originals, thumbnails] = await Promise.all([
+	const [rows, originals, thumbnails, retained] = await Promise.all([
 		db
 			.select({
 				shortId: uploads.shortId,
@@ -91,35 +93,58 @@ export async function inspectStorageHealth(): Promise<StorageHealth> {
 				kind: uploads.kind,
 				status: uploads.status,
 				thumbWidth: uploads.thumbWidth,
+				retainedUntil: uploads.retainedUntil,
 				name: uploads.name,
 			})
 			.from(uploads),
 		listOriginalFiles(),
 		listThumbnailFiles(),
+		listRetainedFiles(),
 	]);
 
 	const expectedOriginals = new Map(
 		rows
-			.filter((row) => row.kind === 'image' || row.kind === 'file')
+			.filter(
+				(row) =>
+					(row.kind === 'image' || row.kind === 'file') &&
+					row.status === 'ready' &&
+					row.retainedUntil === null,
+			)
 			.map((row) => [`${row.shortId}.${row.extension}`, row.name]),
 	);
+	const expectedRetained = new Map(
+		rows
+			.filter((row) => row.retainedUntil !== null)
+			.map((row) => [`${row.shortId}.source`, row.name]),
+	);
 	const expectedThumbnails = new Map(
-		rows.filter((row) => row.thumbWidth !== null).map((row) => [row.shortId, row.name]),
+		rows
+			.filter((row) => row.status === 'ready' && row.thumbWidth !== null)
+			.map((row) => [row.shortId, row.name]),
 	);
 	const originalNames = new Set(originals.map((file) => file.name));
+	const retainedNames = new Set(retained.map((file) => file.name));
 	const thumbnailNames = new Set(thumbnails.map((file) => file.shortId));
 
 	const missing = [...expectedOriginals.entries()]
 		.filter(([name]) => !originalNames.has(name))
 		.map(([, name]) => name);
+	for (const [name, label] of expectedRetained) {
+		if (!retainedNames.has(name)) missing.push(`${label} (retained source)`);
+	}
 	for (const [shortId, name] of expectedThumbnails) {
 		if (!thumbnailNames.has(shortId)) missing.push(`${name} (thumbnail)`);
 	}
 
 	const orphaned = [
-		...originals.filter((file) => !expectedOriginals.has(file.name)).map((file) => {
-			return { name: `originals/${file.name}`, bytes: file.bytes };
-		}),
+		...originals
+			.filter((file) => !expectedOriginals.has(file.name))
+			.map((file) => {
+				return { name: `originals/${file.name}`, bytes: file.bytes };
+			}),
+		...retained
+			.filter((file) => !expectedRetained.has(file.name))
+			.map((file) => ({ name: `retained/${file.name}`, bytes: file.bytes })),
 		...thumbnails
 			.filter((file) => !expectedThumbnails.has(file.shortId))
 			.map((file) => ({ name: `thumbs/${file.name}`, bytes: file.bytes })),
@@ -128,7 +153,7 @@ export async function inspectStorageHealth(): Promise<StorageHealth> {
 	return {
 		generatedAt: new Date().toISOString(),
 		totalUploads: rows.length,
-		originalFiles: originals.length,
+		originalFiles: originals.length + retained.length,
 		thumbnailFiles: thumbnails.length,
 		missingFiles: missing.length,
 		orphanedFiles: orphaned.length,

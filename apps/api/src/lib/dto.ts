@@ -2,13 +2,14 @@ import type {
 	AdminActivityDTO,
 	AdminUserDTO,
 	ApiKeyDTO,
+	FolderDTO,
 	PasskeyDTO,
 	SessionDTO,
 	SystemStats,
 	UploadDTO,
 	UserDTO,
 } from '@kuva/shared';
-import type { ApiKeyRow, PasskeyRow, SessionRow, UploadRow, UserRow } from '@kuva/lib';
+import type { ApiKeyRow, FolderRow, PasskeyRow, SessionRow, UploadRow, UserRow } from '@kuva/lib';
 
 function iso(value: Date | string): string {
 	return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
@@ -55,10 +56,21 @@ type AdminActivityRow = Pick<
 	| 'mimeType'
 	| 'sizeBytes'
 	| 'views'
+	| 'downloads'
+	| 'maxDownloads'
 	| 'status'
+	| 'scanStatus'
+	| 'statusReason'
+	| 'failureCode'
+	| 'retainedUntil'
 	| 'source'
+	| 'folderId'
+	| 'passwordHash'
 	| 'createdAt'
-> & { username: string };
+	| 'updatedAt'
+	| 'expiresAt'
+	| 'deletedAt'
+> & { username: string; folderName: string | null };
 
 export function toAdminActivityDTO(row: AdminActivityRow): AdminActivityDTO {
 	return {
@@ -72,9 +84,21 @@ export function toAdminActivityDTO(row: AdminActivityRow): AdminActivityDTO {
 		mimeType: row.mimeType,
 		sizeBytes: Number(row.sizeBytes),
 		views: Number(row.views),
+		downloads: Number(row.downloads),
+		maxDownloads: row.maxDownloads,
 		status: row.status,
+		scanStatus: row.scanStatus,
+		statusReason: row.statusReason,
+		failureCode: row.failureCode,
+		retainedUntil: isoOrNull(row.retainedUntil),
 		source: row.source,
+		folderId: row.folderId,
+		folderName: row.folderName,
+		passwordProtected: row.passwordHash !== null,
+		expiresAt: isoOrNull(row.expiresAt),
+		deletedAt: isoOrNull(row.deletedAt),
 		createdAt: iso(row.createdAt),
+		updatedAt: iso(row.updatedAt),
 	};
 }
 
@@ -93,6 +117,9 @@ export function toUploadDTO(row: UploadRow, baseUrl: string): UploadDTO {
 	return {
 		id: row.id,
 		shortId: row.shortId,
+		userId: row.userId,
+		folderId: row.folderId,
+		favorite: row.favorite,
 		kind: row.kind,
 		name: row.name,
 		originalName: row.originalName,
@@ -111,6 +138,9 @@ export function toUploadDTO(row: UploadRow, baseUrl: string): UploadDTO {
 		tags: row.tags ?? [],
 		status: row.status,
 		scanStatus: row.scanStatus,
+		statusReason: row.statusReason,
+		failureCode: row.failureCode,
+		retainedUntil: isoOrNull(row.retainedUntil),
 		source: row.source,
 		passwordProtected,
 		deleteOnRead: row.deleteOnRead,
@@ -126,6 +156,24 @@ export function toUploadDTO(row: UploadRow, baseUrl: string): UploadDTO {
 			row.kind === 'image' && !passwordProtected && !row.deleteOnRead
 				? `${baseUrl}/t/${row.shortId}`
 				: null,
+		createdAt: iso(row.createdAt),
+		updatedAt: iso(row.updatedAt),
+	};
+}
+
+export function toFolderDTO(row: FolderRow, baseUrl: string): FolderDTO {
+	return {
+		id: row.id,
+		name: row.name,
+		parentId: row.parentId,
+		favorite: row.favorite,
+		share: {
+			enabled: row.shareEnabled,
+			shortId: row.shortId,
+			url: `${baseUrl}/d/${row.shortId}`,
+			passwordProtected: row.passwordHash !== null,
+			expiresAt: isoOrNull(row.expiresAt),
+		},
 		createdAt: iso(row.createdAt),
 		updatedAt: iso(row.updatedAt),
 	};
@@ -171,12 +219,22 @@ export function toSystemStats(
 	totalStorageBytes: number,
 	totalUsers: number,
 	activeConnections: number,
+	deletion: {
+		pendingTombstones: number;
+		oldestPendingDeletionAt: Date | string | null;
+		pendingFileDeletions: number;
+		failedFileDeletions: number;
+	},
 ): SystemStats {
 	return {
 		totalUploads,
 		totalStorageBytes,
 		totalUsers,
 		activeConnections,
+		pendingDeletionTombstones: deletion.pendingTombstones,
+		oldestPendingDeletionAt: isoOrNull(deletion.oldestPendingDeletionAt),
+		pendingFileDeletions: deletion.pendingFileDeletions,
+		failedFileDeletions: deletion.failedFileDeletions,
 		generatedAt: new Date().toISOString(),
 	};
 }

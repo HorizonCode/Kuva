@@ -86,13 +86,20 @@ async function resolveDevice(): Promise<{ device: string | null; message: string
 	if (config.smartDevice) return { device: config.smartDevice, message: null };
 	const df = Bun.which('df');
 	if (!df) {
-		return { device: null, message: 'df is not available, so the uploads block device could not be found.' };
+		return {
+			device: null,
+			message: 'df is not available, so the uploads block device could not be found.',
+		};
 	}
 	const result = await runCommand(df, ['-P', config.storagePath], DF_TIMEOUT_MS);
 	if (!result) return { device: null, message: 'Could not inspect the uploads path with df.' };
-	if (result.timedOut) return { device: null, message: 'Resolving the uploads block device timed out.' };
+	if (result.timedOut)
+		return { device: null, message: 'Resolving the uploads block device timed out.' };
 	if (result.code !== 0) {
-		return { device: null, message: compactMessage(result.stderr) ?? 'Could not resolve the uploads block device.' };
+		return {
+			device: null,
+			message: compactMessage(result.stderr) ?? 'Could not resolve the uploads block device.',
+		};
 	}
 	const lines = result.stdout.trim().split(/\r?\n/).filter(Boolean);
 	const last = lines[lines.length - 1];
@@ -253,7 +260,11 @@ function parseSmartctlResult(result: CommandResult, device: string): StorageSmar
 	}
 
 	if (result.timedOut) return unavailable(device, 'The SMART check timed out.');
-	if (/permission denied|operation not permitted|must be root|requires root|insufficient permission/i.test(text)) {
+	if (
+		/permission denied|operation not permitted|must be root|requires root|insufficient permission/i.test(
+			text,
+		)
+	) {
 		return unavailable(
 			device,
 			'SMART requires access to the block device. Run the API with permission to read it.',
@@ -283,10 +294,7 @@ function parseSmartctlResult(result: CommandResult, device: string): StorageSmar
 			extras,
 		);
 	}
-	return unavailable(
-		device,
-		compactMessage(text) ?? `smartctl exited with code ${result.code}.`,
-	);
+	return unavailable(device, compactMessage(text) ?? `smartctl exited with code ${result.code}.`);
 }
 
 function smartctlArgs(mode: '-a' | '-H', device: string): string[] {
@@ -296,10 +304,7 @@ function smartctlArgs(mode: '-a' | '-H', device: string): string[] {
 	return args;
 }
 
-async function checkWithSmartctl(
-	command: string,
-	device: string,
-): Promise<StorageSmartHealth> {
+async function checkWithSmartctl(command: string, device: string): Promise<StorageSmartHealth> {
 	const result = await runCommand(command, smartctlArgs('-a', device), SMARTCTL_TIMEOUT_MS);
 	if (!result) return unavailable(device, 'Could not run smartctl.');
 	const health = parseSmartctlResult(result, device);
@@ -328,9 +333,9 @@ function escapeRegex(value: string): string {
 }
 
 function plistString(text: string, key: string): string | null {
-	const match = new RegExp(
-		`<key>${escapeRegex(key)}</key>\\s*<string>([\\s\\S]*?)</string>`,
-	).exec(text);
+	const match = new RegExp(`<key>${escapeRegex(key)}</key>\\s*<string>([\\s\\S]*?)</string>`).exec(
+		text,
+	);
 	if (!match) return null;
 	const value = match[1]
 		.replace(/&lt;/g, '<')
@@ -343,10 +348,7 @@ function plistString(text: string, key: string): string | null {
 	return value || null;
 }
 
-async function checkWithDiskutil(
-	command: string,
-	device: string,
-): Promise<StorageSmartHealth> {
+async function checkWithDiskutil(command: string, device: string): Promise<StorageSmartHealth> {
 	const result = await runCommand(command, ['info', '-plist', device], DISKUTIL_TIMEOUT_MS);
 	if (!result) return unavailable(device, 'Could not run diskutil.');
 	if (result.timedOut) return unavailable(device, 'The diskutil SMART check timed out.');
@@ -378,12 +380,7 @@ async function checkWithDiskutil(
 		return smartResult('failing', node, 'diskutil reports the drive as failing.', extras);
 	}
 	if (normalized.includes('not supported')) {
-		return smartResult(
-			'unsupported',
-			node,
-			'The device does not expose a SMART status.',
-			extras,
-		);
+		return smartResult('unsupported', node, 'The device does not expose a SMART status.', extras);
 	}
 	return unavailable(node, `diskutil reports SMART status: ${smartStatus}.`);
 }

@@ -21,28 +21,28 @@
 		Zap,
 	} from '@lucide/svelte';
 	import { MAX_DOWNLOAD_LIMIT, formatBytes, relativeTime, type UploadDTO } from '@kuva/shared';
-	import Button from '$lib/components/Button.svelte';
-	import MorphText from '$lib/components/MorphText.svelte';
+	import Button from '#lib/components/Button.svelte';
+	import MorphText from '#lib/components/MorphText.svelte';
 	import CodeEditor from '@kuva/code-editor/CodeEditor.svelte';
-	import CodeLanguageSelect from '$lib/components/CodeLanguageSelect.svelte';
-	import ManageShareDialog from '$lib/components/ManageShareDialog.svelte';
-	import PageHeader from '$lib/components/PageHeader.svelte';
-	import QuotaBar from '$lib/components/QuotaBar.svelte';
-	import UploadDropzone from '$lib/components/UploadDropzone.svelte';
-	import UploadQueue from '$lib/components/UploadQueue.svelte';
-	import { Badge } from '$lib/components/ui/badge';
-	import { Button as UiButton } from '$lib/components/ui/button';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
+	import CodeLanguageSelect from '#lib/components/CodeLanguageSelect.svelte';
+	import ManageShareDialog from '#lib/components/ManageShareDialog.svelte';
+	import PageHeader from '#lib/components/PageHeader.svelte';
+	import QuotaBar from '#lib/components/QuotaBar.svelte';
+	import UploadDropzone from '#lib/components/UploadDropzone.svelte';
+	import UploadQueue from '#lib/components/UploadQueue.svelte';
+	import { Badge } from '#lib/components/ui/badge/index.ts';
+	import { Button as UiButton } from '#lib/components/ui/button/index.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
 	import { detectCodeLanguage, languageName, type CodeLanguage } from '@kuva/code-editor';
-	import { fileTypeMeta } from '$lib/file-icons';
-	import { gallery } from '$lib/realtime/gallery.svelte';
-	import { consumeShareTarget } from '$lib/share-target';
-	import { toasts } from '$lib/toasts.svelte';
-	import { viewerPath } from '$lib/upload-links';
-	import { instance } from '$lib/instance.svelte';
+	import { fileTypeMeta } from '#lib/file-icons.ts';
+	import { gallery } from '#lib/realtime/gallery.svelte.ts';
+	import { consumeShareTarget } from '#lib/share-target.ts';
+	import { toasts } from '#lib/toasts.svelte.ts';
+	import { viewerPath } from '#lib/upload-links.ts';
+	import { instance } from '#lib/instance.svelte.ts';
 
 	type Mode = 'upload' | 'text' | 'link';
 
@@ -256,7 +256,7 @@
 	onMount(() => {
 		void gallery.loadRecent();
 		if (page.url.searchParams.has('shareError')) {
-			toasts.error('Shared files could not be received', 'Pick them from your device instead.');
+			toasts.error('Could not receive shared files', 'Choose the files from your device instead.');
 			history.replaceState(null, '', '/upload');
 			return;
 		}
@@ -268,7 +268,7 @@
 				if (!shared) {
 					toasts.error(
 						'Shared files are no longer available',
-						'Pick them from your device instead.',
+						'The share may have expired. Choose the files from your device instead.',
 					);
 					return;
 				}
@@ -281,10 +281,16 @@
 					mode = 'text';
 					text = shared.text;
 				} else {
-					toasts.error('Nothing to upload', 'The shared item did not include a file, URL or text.');
+					toasts.error(
+						'Nothing to upload',
+						'The shared item did not contain a file, link or text.',
+					);
 				}
 			} catch {
-				toasts.error('Could not receive shared files', 'Pick them from your device instead.');
+				toasts.error(
+					'Could not receive shared files',
+					'Choose the files from your device instead.',
+				);
 			} finally {
 				history.replaceState(null, '', '/upload');
 			}
@@ -307,8 +313,8 @@
 		description="Bring an image, file, paste or link into your library — each gets its own private link."
 	>
 		{#snippet actions()}
-			<UiButton variant="secondary" href="/gallery" class="shrink-0">
-				Open gallery
+			<UiButton variant="secondary" href="/files" class="shrink-0">
+				Open files
 				<ArrowRight class="size-4" aria-hidden="true" />
 			</UiButton>
 		{/snippet}
@@ -881,10 +887,10 @@
 					</p>
 				</div>
 				<a
-					href="/gallery"
+					href="/files"
 					class="text-overlay0 hover:text-text inline-flex shrink-0 items-center gap-1.5 text-[10.5px] font-medium transition-colors"
 				>
-					Open gallery
+					Open files
 					<ArrowRight class="size-3" aria-hidden="true" />
 				</a>
 			</div>

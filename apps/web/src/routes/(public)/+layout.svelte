@@ -3,8 +3,8 @@
 	import type { InstanceSettingsDTO } from '@kuva/shared';
 	import type { Snippet } from 'svelte';
 	import { ArrowUpRight } from '@lucide/svelte';
-	import Logo from '$lib/components/Logo.svelte';
-	import { Button as UiButton } from '$lib/components/ui/button';
+	import Logo from '#lib/components/Logo.svelte';
+	import { Button as UiButton } from '#lib/components/ui/button/index.ts';
 
 	let {
 		children,

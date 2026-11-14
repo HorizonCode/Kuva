@@ -1,8 +1,8 @@
 <script lang="ts">
 	import type { InstanceSettingsDTO } from '@kuva/shared';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import { Textarea } from '$lib/components/ui/textarea';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { Textarea } from '#lib/components/ui/textarea/index.ts';
 
 	let { settings }: { settings: InstanceSettingsDTO } = $props();
 </script>

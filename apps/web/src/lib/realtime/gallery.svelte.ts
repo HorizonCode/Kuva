@@ -158,7 +158,7 @@ class GalleryStore {
 	private announceTimer: ReturnType<typeof setTimeout> | null = null;
 	private uploadInputs = new Map<
 		string,
-		{ file: File; kind: 'image' | 'file'; options?: ShareOptions }
+		{ file: File; kind: 'image' | 'file'; options?: ShareOptions; folderId?: string | null }
 	>();
 	private activeXhrs = new Map<string, XMLHttpRequest>();
 	private cancelled = new Set<string>();
@@ -221,7 +221,10 @@ class GalleryStore {
 						const source = event.payload.upload.source;
 						if (source === 'sharex' || source === 'xerahs') {
 							const label = source === 'xerahs' ? 'XerahS' : 'ShareX';
-							toasts.info(`New upload from ${label}`, event.payload.upload.name);
+							toasts.info(
+								`${label} upload received`,
+								`${event.payload.upload.name} is now in your gallery.`,
+							);
 							this.announce(`New upload received from ${label}.`);
 						}
 						break;
@@ -361,7 +364,7 @@ class GalleryStore {
 			this.total = data.total;
 			this.counts = data.counts;
 		} catch (error) {
-			toasts.error('Could not load more', apiErrorMessage(error));
+			toasts.error('Could not load more uploads', apiErrorMessage(error, 'Please try again.'));
 		} finally {
 			this.loadingMore = false;
 		}
@@ -385,10 +388,11 @@ class GalleryStore {
 			for (const upload of data.uploads) this.upsert(upload);
 			toasts.success(
 				`${data.uploads.length} ${data.uploads.length === 1 ? 'share' : 'shares'} updated`,
+				'The new share settings are live.',
 			);
 			return true;
 		} catch (error) {
-			toasts.error('Bulk share update failed', apiErrorMessage(error));
+			toasts.error('Could not update share settings', apiErrorMessage(error, 'Please try again.'));
 			return false;
 		}
 	}
@@ -520,47 +524,69 @@ class GalleryStore {
 		try {
 			const { data, error } = await getApi().api.uploads.get({ query: { trash: true } });
 			if (error || !data) {
-				toasts.error('Could not load trash', apiErrorMessage(error, 'Try again.'));
+				toasts.error('Could not load trash', apiErrorMessage(error, 'Please try again.'));
 				return;
 			}
 			this.trashUploads = data.uploads;
 			this.trashLoaded = true;
 		} catch (error) {
-			toasts.error('Could not load trash', apiErrorMessage(error, 'Try again.'));
+			toasts.error('Could not load trash', apiErrorMessage(error, 'Please try again.'));
 		} finally {
 			this.trashLoading = false;
 		}
 	}
 
-	async restoreFromTrash(id: string): Promise<boolean> {
+	async restoreFromTrash(id: string, notify = true): Promise<boolean> {
 		try {
 			const { data, error } = await getApi().api.uploads({ id }).restore.post();
 			if (error || !data) {
-				toasts.error('Restore failed', apiErrorMessage(error, 'The upload is still in trash.'));
+				if (notify) {
+					toasts.error(
+						'Could not restore upload',
+						apiErrorMessage(error, 'The upload is still in the trash.'),
+					);
+				}
 				return false;
 			}
 			this.removeFromTrash(id);
 			this.upsert(data);
-			toasts.success('Upload restored', data.name);
+			if (notify) toasts.success('Upload restored', `${data.name} is back in your gallery.`);
 			return true;
 		} catch (error) {
-			toasts.error('Restore failed', apiErrorMessage(error, 'The upload is still in trash.'));
+			if (notify) {
+				toasts.error(
+					'Could not restore upload',
+					apiErrorMessage(error, 'The upload is still in the trash.'),
+				);
+			}
 			return false;
 		}
 	}
 
-	async deletePermanently(id: string): Promise<boolean> {
+	async deletePermanently(id: string, notify = true): Promise<boolean> {
 		try {
 			const { error } = await getApi().api.uploads({ id }).permanent.delete();
 			if (error) {
-				toasts.error('Delete failed', apiErrorMessage(error, 'The upload is still in trash.'));
+				if (notify) {
+					toasts.error(
+						'Could not delete upload',
+						apiErrorMessage(error, 'The upload is still in the trash.'),
+					);
+				}
 				return false;
 			}
 			this.removeFromTrash(id);
-			toasts.success('Upload permanently deleted');
+			if (notify) {
+				toasts.success('Upload permanently deleted', 'This upload cannot be recovered.');
+			}
 			return true;
 		} catch (error) {
-			toasts.error('Delete failed', apiErrorMessage(error, 'The upload is still in trash.'));
+			if (notify) {
+				toasts.error(
+					'Could not delete upload',
+					apiErrorMessage(error, 'The upload is still in the trash.'),
+				);
+			}
 			return false;
 		}
 	}
@@ -573,14 +599,14 @@ class GalleryStore {
 			});
 			if (!response.ok) {
 				const text = await response.text();
-				toasts.error('Empty trash failed', readServerError(text, 'Try again.'));
+				toasts.error('Could not empty trash', readServerError(text, 'Please try again.'));
 				return false;
 			}
 			this.trashUploads = [];
-			toasts.success('Trash emptied');
+			toasts.success('Trash emptied', 'All deleted uploads were permanently removed.');
 			return true;
 		} catch (error) {
-			toasts.error('Empty trash failed', apiErrorMessage(error, 'Try again.'));
+			toasts.error('Could not empty trash', apiErrorMessage(error, 'Please try again.'));
 			return false;
 		}
 	}
@@ -623,11 +649,17 @@ class GalleryStore {
 				this.recentUploads = recentSnapshot;
 				this.total = totalSnapshot;
 				this.counts = countsSnapshot;
-				toasts.error('Delete failed', apiErrorMessage(error, 'The upload was restored.'));
+				toasts.error(
+					'Could not move upload to trash',
+					apiErrorMessage(error, 'The upload is still in your library.'),
+				);
 				return false;
 			}
 			if (leftRecent) void this.loadRecent(true);
-			toasts.success('Moved to trash', upload?.name);
+			toasts.success(
+				'Moved to trash',
+				upload ? `${upload.name} can be restored from Trash.` : 'You can restore it from Trash.',
+			);
 			return true;
 		} catch (error) {
 			this.uploads = snapshot;
@@ -635,7 +667,10 @@ class GalleryStore {
 			this.recentUploads = recentSnapshot;
 			this.total = totalSnapshot;
 			this.counts = countsSnapshot;
-			toasts.error('Delete failed', apiErrorMessage(error, 'The upload was restored.'));
+			toasts.error(
+				'Could not move upload to trash',
+				apiErrorMessage(error, 'The upload is still in your library.'),
+			);
 			return false;
 		}
 	}
@@ -658,18 +693,37 @@ class GalleryStore {
 				this.uploads = snapshot;
 				this.trashUploads = trashSnapshot;
 				this.recentUploads = recentSnapshot;
-				toasts.error('Bulk delete failed', apiErrorMessage(error, 'Your uploads were restored.'));
+				toasts.error(
+					ids.length === 1 ? 'Could not move upload to trash' : 'Could not move uploads to trash',
+					apiErrorMessage(
+						error,
+						ids.length === 1
+							? 'The upload is still in your library.'
+							: 'Your uploads are still in your library.',
+					),
+				);
 				return false;
 			}
 			if (leftRecent) void this.loadRecent(true);
-			toasts.success(`${ids.length} ${ids.length === 1 ? 'upload' : 'uploads'} moved to trash`);
+			toasts.success(
+				`${ids.length} ${ids.length === 1 ? 'upload' : 'uploads'} moved to trash`,
+				ids.length === 1 ? 'You can restore it from Trash.' : 'You can restore them from Trash.',
+			);
 			await this.reload();
 			return true;
 		} catch (error) {
 			this.uploads = snapshot;
 			this.trashUploads = trashSnapshot;
 			this.recentUploads = recentSnapshot;
-			toasts.error('Bulk delete failed', apiErrorMessage(error, 'Your uploads were restored.'));
+			toasts.error(
+				ids.length === 1 ? 'Could not move upload to trash' : 'Could not move uploads to trash',
+				apiErrorMessage(
+					error,
+					ids.length === 1
+						? 'The upload is still in your library.'
+						: 'Your uploads are still in your library.',
+				),
+			);
 			return false;
 		}
 	}
@@ -677,7 +731,7 @@ class GalleryStore {
 	async rename(id: string, name: string): Promise<boolean> {
 		const clean = name.trim();
 		if (!clean) {
-			toasts.error('Name cannot be empty');
+			toasts.error('Name required', 'Enter a name before saving.');
 			return false;
 		}
 		const previous = this.findKnownUpload(id);
@@ -687,14 +741,20 @@ class GalleryStore {
 			const { data, error } = await getApi().api.uploads({ id }).patch({ name: clean });
 			if (error || !data) {
 				this.upsert(previous);
-				toasts.error('Rename failed', apiErrorMessage(error, 'The old name was restored.'));
+				toasts.error(
+					'Could not rename upload',
+					apiErrorMessage(error, 'The previous name is still in use.'),
+				);
 				return false;
 			}
 			this.upsert(data);
 			return true;
 		} catch (error) {
 			this.upsert(previous);
-			toasts.error('Rename failed', apiErrorMessage(error, 'The old name was restored.'));
+			toasts.error(
+				'Could not rename upload',
+				apiErrorMessage(error, 'The previous name is still in use.'),
+			);
 			return false;
 		}
 	}
@@ -735,14 +795,18 @@ class GalleryStore {
 		}
 	}
 
-	async uploadFiles(files: File[], options?: ShareOptions): Promise<void> {
+	async uploadFiles(
+		files: File[],
+		options?: ShareOptions,
+		folderId?: string | null,
+	): Promise<void> {
 		const accepted: Array<{ file: File; kind: 'image' | 'file'; task: UploadTask }> = [];
 		let reservedBytes = this.quota?.usedBytes ?? 0;
 
 		for (const file of files) {
 			const kind = looksLikeImage(file) ? 'image' : 'file';
 			if (this.quota && reservedBytes + file.size > this.quota.quotaBytes && file.size > 0) {
-				toasts.error('Storage quota exceeded', `${file.name} would exceed your quota.`);
+				toasts.error('Not enough storage', `${file.name} would go over your storage limit.`);
 				continue;
 			}
 			reservedBytes += file.size;
@@ -764,7 +828,12 @@ class GalleryStore {
 
 		if (accepted.length === 0) return;
 		for (const item of accepted) {
-			this.uploadInputs.set(item.task.id, { file: item.file, kind: item.kind, options });
+			this.uploadInputs.set(item.task.id, {
+				file: item.file,
+				kind: item.kind,
+				options,
+				folderId,
+			});
 			this.cancelled.delete(item.task.id);
 		}
 		this.tasks = [...this.tasks, ...accepted.map((item) => item.task)];
@@ -776,7 +845,7 @@ class GalleryStore {
 				for (;;) {
 					const next = queue.shift();
 					if (!next) return;
-					await this.uploadOne(next.file, next.task.id, next.kind, options);
+					await this.uploadOne(next.file, next.task.id, next.kind, options, folderId);
 				}
 			}),
 		);
@@ -823,7 +892,10 @@ class GalleryStore {
 			});
 			const text = await response.text();
 			if (!response.ok) {
-				toasts.error('Upload failed', readServerError(text, `Upload failed (${response.status})`));
+				toasts.error(
+					'Could not upload',
+					readServerError(text, 'The server could not accept this upload.'),
+				);
 				return false;
 			}
 			const parsed = parseUploadResponse(text);
@@ -831,7 +903,10 @@ class GalleryStore {
 			toasts.success(successMessage, parsed.upload.url);
 			return true;
 		} catch (error) {
-			toasts.error('Upload failed', error instanceof Error ? error.message : 'Network error.');
+			toasts.error(
+				'Could not upload',
+				error instanceof Error ? error.message : 'Check your connection and try again.',
+			);
 			return false;
 		}
 	}
@@ -841,13 +916,14 @@ class GalleryStore {
 		taskId: string,
 		kind: 'image' | 'file',
 		options?: ShareOptions,
+		folderId?: string | null,
 	): Promise<void> {
 		this.patchTask(taskId, { status: 'uploading', error: undefined });
 		try {
 			const upload =
 				file.size >= RESUMABLE_UPLOAD_CHUNK_BYTES
-					? await this.uploadResumable(file, taskId, kind, options)
-					: await this.uploadDirect(file, taskId, kind, options);
+					? await this.uploadResumable(file, taskId, kind, options, folderId)
+					: await this.uploadDirect(file, taskId, kind, options, folderId);
 			this.uploadInputs.delete(taskId);
 			this.upsert(upload, true);
 			this.patchTask(taskId, {
@@ -856,12 +932,13 @@ class GalleryStore {
 				status: 'done',
 				result: upload,
 			});
-			toasts.success('Upload complete', upload.name);
+			toasts.success('Upload complete', `${upload.name} is now in your gallery.`);
 		} catch (error) {
 			if (this.cancelled.has(taskId)) return;
-			const message = error instanceof Error ? error.message : 'Network error while uploading.';
+			const message =
+				error instanceof Error ? error.message : 'Check your connection and try again.';
 			this.patchTask(taskId, { status: 'error', error: message });
-			toasts.error('Upload failed', message);
+			toasts.error('Could not upload file', message);
 		}
 	}
 
@@ -870,6 +947,7 @@ class GalleryStore {
 		taskId: string,
 		kind: 'image' | 'file',
 		options?: ShareOptions,
+		folderId?: string | null,
 	): Promise<UploadDTO> {
 		return new Promise((resolve, reject) => {
 			const xhr = new XMLHttpRequest();
@@ -880,6 +958,7 @@ class GalleryStore {
 			);
 			xhr.withCredentials = true;
 			xhr.setRequestHeader('X-Kuva-Source', 'web');
+			if (folderId) xhr.setRequestHeader('X-Kuva-Folder-Id', folderId);
 			for (const [name, value] of Object.entries(shareHeaders(options))) {
 				xhr.setRequestHeader(name, value);
 			}
@@ -902,12 +981,16 @@ class GalleryStore {
 					}
 					return;
 				}
-				reject(new Error(readServerError(xhr.responseText, `Upload failed (${xhr.status})`)));
+				reject(
+					new Error(
+						readServerError(xhr.responseText, `The server returned an error (${xhr.status}).`),
+					),
+				);
 			});
 
 			xhr.addEventListener('error', () => {
 				this.activeXhrs.delete(taskId);
-				reject(new Error('Network error while uploading.'));
+				reject(new Error('Check your connection and try again.'));
 			});
 			xhr.addEventListener('abort', () => {
 				this.activeXhrs.delete(taskId);
@@ -925,6 +1008,7 @@ class GalleryStore {
 		taskId: string,
 		kind: 'image' | 'file',
 		options?: ShareOptions,
+		folderId?: string | null,
 	): Promise<UploadDTO> {
 		const task = this.tasks.find((item) => item.id === taskId);
 		let sessionId = task?.sessionId;
@@ -941,7 +1025,7 @@ class GalleryStore {
 		}
 
 		if (!sessionId) {
-			const session = await this.createResumableSession(file, kind);
+			const session = await this.createResumableSession(file, kind, folderId);
 			sessionId = session.id;
 			offset = session.offsetBytes;
 			this.patchTask(taskId, {
@@ -992,6 +1076,7 @@ class GalleryStore {
 	private async createResumableSession(
 		file: File,
 		kind: 'image' | 'file',
+		folderId?: string | null,
 	): Promise<ResumableUploadSession> {
 		const response = await fetch(`${getApiBaseUrl()}/api/uploads/resumable`, {
 			method: 'POST',
@@ -999,6 +1084,7 @@ class GalleryStore {
 			headers: {
 				'content-type': 'application/json',
 				'X-Kuva-Source': 'web',
+				...(folderId ? { 'X-Kuva-Folder-Id': folderId } : {}),
 			},
 			body: JSON.stringify({
 				name: file.name,
@@ -1062,7 +1148,10 @@ class GalleryStore {
 					}
 					return;
 				}
-				const message = readServerError(xhr.responseText, `Chunk upload failed (${xhr.status})`);
+				const message = readServerError(
+					xhr.responseText,
+					`The server returned an error (${xhr.status}).`,
+				);
 				if (xhr.status === 409 || xhr.status >= 500) {
 					reject(new RetryableUploadError(message));
 					return;
@@ -1072,7 +1161,7 @@ class GalleryStore {
 
 			xhr.addEventListener('error', () => {
 				this.activeXhrs.delete(taskId);
-				reject(new RetryableUploadError('Network error while uploading a chunk.'));
+				reject(new RetryableUploadError('Check your connection and try again.'));
 			});
 			xhr.addEventListener('timeout', () => {
 				this.activeXhrs.delete(taskId);
@@ -1127,7 +1216,7 @@ class GalleryStore {
 			progress: task.mode === 'resumable' ? task.progress : 0,
 			uploadedBytes: task.mode === 'resumable' ? task.uploadedBytes : 0,
 		});
-		void this.uploadOne(input.file, id, input.kind, input.options);
+		void this.uploadOne(input.file, id, input.kind, input.options, input.folderId);
 	}
 
 	cancelTask(id: string): void {
@@ -1173,9 +1262,9 @@ class GalleryStore {
 	async copyLink(url: string, label = 'Link copied'): Promise<void> {
 		try {
 			await navigator.clipboard.writeText(url);
-			toasts.success(label);
+			toasts.success(label, 'Ready to paste.');
 		} catch {
-			toasts.error('Could not copy link');
+			toasts.error('Could not copy to clipboard', 'Copy the link manually instead.');
 		}
 	}
 

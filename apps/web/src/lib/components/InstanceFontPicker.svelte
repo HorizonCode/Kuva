@@ -6,9 +6,14 @@
 		type InstanceMonoFont,
 		type InstanceSettingsDTO,
 	} from '@kuva/shared';
-	import { Label } from '$lib/components/ui/label';
-	import { Select, SelectContent, SelectItem, SelectTrigger } from '$lib/components/ui/select';
-	import { instanceFontStack } from '$lib/instance.svelte';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import {
+		Select,
+		SelectContent,
+		SelectItem,
+		SelectTrigger,
+	} from '#lib/components/ui/select/index.ts';
+	import { instanceFontStack } from '#lib/instance.svelte.ts';
 
 	let { settings, kind }: { settings: InstanceSettingsDTO; kind: 'normal' | 'mono' } = $props();
 
@@ -21,9 +26,7 @@
 	);
 	const selectedId = $derived(isMono ? settings.monoFont : settings.font);
 	const customFont = $derived(isMono ? settings.customMonoFont : settings.customFont);
-	const fontStack = $derived(
-		instanceFontStack(selectedId, customFont, isMono ? 'mono' : 'sans'),
-	);
+	const fontStack = $derived(instanceFontStack(selectedId, customFont, isMono ? 'mono' : 'sans'));
 	const selectedLabel = $derived(
 		selectedId === 'custom' && customFont
 			? customFont.family
@@ -55,7 +58,7 @@
 	<Select type="single" value={selectedId} onValueChange={chooseFont}>
 		<SelectTrigger
 			id={selectId}
-			class="bg-crust/35 hover:border-white/[0.12] h-11 w-full rounded-[var(--radius-control-lg)] border-white/[0.075] px-3 text-[13px] shadow-[inset_0_1px_0_rgba(255,255,255,0.025)]"
+			class="bg-crust/35 h-11 w-full rounded-[var(--radius-control-lg)] border-white/[0.075] px-3 text-[13px] shadow-[inset_0_1px_0_rgba(255,255,255,0.025)] hover:border-white/[0.12]"
 		>
 			<span class="truncate" style={`font-family:${fontStack}`}>{selectedLabel}</span>
 		</SelectTrigger>

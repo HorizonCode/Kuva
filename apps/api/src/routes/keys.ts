@@ -18,6 +18,7 @@ import { createApiKey } from '../lib/auth';
 import { toApiKeyDTO } from '../lib/dto';
 import { ApiError } from '../lib/errors';
 import { authPlugin } from '../realtime/auth';
+import { assertFolderAccess } from '../services/folders';
 import type { RealtimeHub } from '@kuva/realtime';
 
 export interface KeyRouteDeps {
@@ -97,18 +98,25 @@ function uploaderName(type: SharexType, client: UploaderClient): string {
 	return client === 'xerahs' ? preset.name.replace('Kuva — ', 'Kuva — XerahS ') : preset.name;
 }
 
-function buildConfig(type: SharexType, secret: string, client: UploaderClient): SharexConfig {
+function buildConfig(
+	type: SharexType,
+	secret: string,
+	client: UploaderClient,
+	folderId?: string,
+): SharexConfig {
 	const preset = SHAREX_PRESETS[type];
+	const headers: Record<string, string> = {
+		'X-API-Key': secret,
+		'X-Kuva-Source': client,
+	};
+	if (folderId) headers['X-Kuva-Folder-Id'] = folderId;
 	const sharexConfig: SharexConfig = {
 		Version: '17.0.0',
 		Name: uploaderName(type, client),
 		DestinationType: preset.destination,
 		RequestMethod: 'POST',
 		RequestURL: `${config.baseUrl}${preset.path}`,
-		Headers: {
-			'X-API-Key': secret,
-			'X-Kuva-Source': client,
-		},
+		Headers: headers,
 		Body: preset.body,
 		ResponseType: 'JSON',
 		URL: '{json:url}',
@@ -126,9 +134,11 @@ function buildConfig(type: SharexType, secret: string, client: UploaderClient): 
 async function createUploaderConfig(
 	client: UploaderClient,
 	type: SharexType,
+	folderId: string | undefined,
 	user: { id: string },
 	deps: KeyRouteDeps,
 ): Promise<SharexResponse> {
+	if (folderId) await assertFolderAccess(user.id, folderId);
 	await assertKeyBudget(user.id);
 	const created = await createApiKey(user.id, uploaderName(type, client).slice(0, 64), {
 		scopes: ['upload', 'delete'],
@@ -139,7 +149,7 @@ async function createUploaderConfig(
 	);
 	return {
 		type,
-		config: buildConfig(type, created.secret, client),
+		config: buildConfig(type, created.secret, client, folderId),
 		apiKeyPrefix: created.row.prefix,
 	};
 }
@@ -224,7 +234,7 @@ export function createKeyRoutes(deps: KeyRouteDeps) {
 			async ({ user, body, set }) => {
 				const type = body?.type ?? 'image';
 				set.status = 201;
-				return createUploaderConfig('sharex', type, user, deps);
+				return createUploaderConfig('sharex', type, body?.folderId, user, deps);
 			},
 			{
 				kuvaAuth: true,
@@ -234,6 +244,7 @@ export function createKeyRoutes(deps: KeyRouteDeps) {
 						type: t.Optional(
 							t.Union([t.Literal('image'), t.Literal('file'), t.Literal('text'), t.Literal('url')]),
 						),
+						folderId: t.Optional(t.String({ maxLength: 64 })),
 					}),
 				),
 			},
@@ -243,7 +254,7 @@ export function createKeyRoutes(deps: KeyRouteDeps) {
 			async ({ user, body, set }) => {
 				const type = body?.type ?? 'image';
 				set.status = 201;
-				return createUploaderConfig('xerahs', type, user, deps);
+				return createUploaderConfig('xerahs', type, body?.folderId, user, deps);
 			},
 			{
 				kuvaAuth: true,
@@ -253,6 +264,7 @@ export function createKeyRoutes(deps: KeyRouteDeps) {
 						type: t.Optional(
 							t.Union([t.Literal('image'), t.Literal('file'), t.Literal('text'), t.Literal('url')]),
 						),
+						folderId: t.Optional(t.String({ maxLength: 64 })),
 					}),
 				),
 			},

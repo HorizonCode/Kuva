@@ -11,12 +11,12 @@
 		Users,
 	} from '@lucide/svelte';
 	import { UPLOAD_SOURCE_LABELS, formatBytes, relativeTime } from '@kuva/shared';
-	import { uploadKindMeta, uploadStatusMeta } from '$lib/admin-meta';
-	import { auth } from '$lib/auth.svelte';
-	import Button from '$lib/components/Button.svelte';
-	import MorphText from '$lib/components/MorphText.svelte';
-	import { admin } from '$lib/realtime/admin.svelte';
-	import { cn } from '$lib/utils';
+	import { uploadKindMeta, uploadStatusMeta } from '#lib/admin-meta.ts';
+	import { auth } from '#lib/auth.svelte.ts';
+	import Button from '#lib/components/Button.svelte';
+	import MorphText from '#lib/components/MorphText.svelte';
+	import { admin } from '#lib/realtime/admin.svelte.ts';
+	import { cn } from '#lib/utils.ts';
 
 	const stats = $derived(admin.stats);
 	const recentUsers = $derived(admin.users.slice(0, 4));

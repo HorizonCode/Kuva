@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { Activity, HardDrive, RefreshCw, Search, ShieldCheck } from '@lucide/svelte';
+	import { Activity, Download, HardDrive, RefreshCw, Search, ShieldCheck } from '@lucide/svelte';
 	import {
 		AUDIT_ACTIONS,
 		AUDIT_ACTION_LABELS,
@@ -9,13 +9,13 @@
 		type StorageHealth,
 		type StorageSettings,
 	} from '@kuva/shared';
-	import { apiErrorMessage, getApi } from '$lib/api';
-	import Button from '$lib/components/Button.svelte';
-	import MorphText from '$lib/components/MorphText.svelte';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
+	import { apiErrorMessage, getApi } from '#lib/api.ts';
+	import Button from '#lib/components/Button.svelte';
+	import MorphText from '#lib/components/MorphText.svelte';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
 	import { relativeTime } from '@kuva/shared';
-	import { toasts } from '$lib/toasts.svelte';
+	import { toasts } from '#lib/toasts.svelte.ts';
 
 	let events = $state<AuditEventDTO[]>([]);
 	let total = $state(0);
@@ -55,6 +55,26 @@
 		}
 	}
 
+	function exportAudit(): void {
+		const payload = JSON.stringify(
+			{
+				exportedAt: new Date().toISOString(),
+				view: 'admin-audit',
+				total,
+				events,
+			},
+			null,
+			2,
+		);
+		const blob = new Blob([payload], { type: 'application/json' });
+		const url = URL.createObjectURL(blob);
+		const link = document.createElement('a');
+		link.href = url;
+		link.download = `kuva-audit-${new Date().toISOString().slice(0, 10)}.json`;
+		link.click();
+		URL.revokeObjectURL(url);
+	}
+
 	async function loadStorage(): Promise<void> {
 		const { data } = await getApi().api.admin.storage.get();
 		if (data) {
@@ -74,11 +94,13 @@
 				throw new Error(apiErrorMessage(requestError, 'Could not save retention.'));
 			storage = data;
 			toasts.success(
-				'Trash retention saved',
-				value === 0 ? 'Trash is kept indefinitely.' : `${value} days`,
+				'Trash retention updated',
+				value === 0
+					? 'Deleted uploads are kept indefinitely.'
+					: `Deleted uploads are kept for ${value} days.`,
 			);
 		} catch (cause) {
-			toasts.error('Could not save retention', apiErrorMessage(cause));
+			toasts.error('Could not save trash retention', apiErrorMessage(cause, 'Please try again.'));
 		} finally {
 			saving = false;
 		}
@@ -91,9 +113,9 @@
 			if (requestError || !data)
 				throw new Error(apiErrorMessage(requestError, 'Could not inspect storage.'));
 			health = data;
-			toasts.success('Storage checked');
+			toasts.success('Storage check complete', 'The latest storage details are now shown.');
 		} catch (cause) {
-			toasts.error('Storage check failed', apiErrorMessage(cause));
+			toasts.error('Could not check storage', apiErrorMessage(cause, 'Please try again.'));
 		} finally {
 			checking = false;
 		}
@@ -124,9 +146,14 @@
 						<MorphText text={`${total} durable events`} scale={false} />
 					</p>
 				</div>
-				<Button variant="secondary" size="sm" {loading} onclick={() => void loadAudit(true)}>
-					<RefreshCw class="size-3.5" aria-hidden="true" /> Refresh
-				</Button>
+				<div class="flex items-center gap-2">
+					<Button variant="secondary" size="sm" onclick={exportAudit}>
+						<Download class="size-3.5" aria-hidden="true" /> Export
+					</Button>
+					<Button variant="secondary" size="sm" {loading} onclick={() => void loadAudit(true)}>
+						<RefreshCw class="size-3.5" aria-hidden="true" /> Refresh
+					</Button>
+				</div>
 			</div>
 			<div class="flex flex-col gap-2 border-b border-white/[0.05] p-3 sm:flex-row">
 				<div class="relative flex-1">

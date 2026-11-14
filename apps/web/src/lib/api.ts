@@ -1,5 +1,5 @@
-import { env } from '$env/dynamic/public';
-import { browser } from '$app/environment';
+import { PUBLIC_API_URL } from '$app/env/public';
+import { browser } from '$app/env';
 import type { App } from '@kuva/api';
 import { treaty } from '@elysiajs/eden';
 
@@ -8,7 +8,7 @@ function trimTrailingSlash(value: string): string {
 }
 
 export function getApiBaseUrl(): string {
-	const configured = env.PUBLIC_API_URL?.trim();
+	const configured = PUBLIC_API_URL?.trim();
 	if (configured) return trimTrailingSlash(configured);
 	if (browser) return window.location.origin;
 	return 'http://localhost:3001';

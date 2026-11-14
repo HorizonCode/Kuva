@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { Image } from '@lucide/svelte';
 	import type { Snippet } from 'svelte';
-	import { Card, CardContent } from '$lib/components/ui/card';
+	import { Card, CardContent } from '#lib/components/ui/card/index.ts';
 
 	let {
 		title,

@@ -17,15 +17,15 @@
 		type UploadAnalyticsDTO,
 		type UploadDTO,
 	} from '@kuva/shared';
-	import { apiErrorMessage, getApi } from '$lib/api';
-	import { Checkbox } from '$lib/components/ui/checkbox';
-	import { Button } from '$lib/components/ui/button';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import { Switch } from '$lib/components/ui/switch';
-	import { gallery } from '$lib/realtime/gallery.svelte';
-	import { toasts } from '$lib/toasts.svelte';
+	import { apiErrorMessage, getApi } from '#lib/api.ts';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { Switch } from '#lib/components/ui/switch/index.ts';
+	import { gallery } from '#lib/realtime/gallery.svelte.ts';
+	import { toasts } from '#lib/toasts.svelte.ts';
 
 	let {
 		open = false,
@@ -219,7 +219,7 @@
 			error = result.error;
 			return;
 		}
-		toasts.success('Share settings saved');
+		toasts.success('Share settings saved', 'The new settings are live.');
 		onclose();
 	}
 </script>

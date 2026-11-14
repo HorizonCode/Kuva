@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { invalidateAll, replaceState } from '$app/navigation';
+	import { goto, refreshAll } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
 	import DOMPurify from 'dompurify';
@@ -32,6 +32,7 @@
 		EyeOff,
 		FileText,
 		Folder,
+		FolderUp,
 		Image as ImageIcon,
 		Link2,
 		Loader2,
@@ -41,22 +42,26 @@
 		Music,
 		Search,
 		Share2,
-		ShieldAlert,
-		ShieldCheck,
 		Timer,
 		X,
 	} from '@lucide/svelte';
-	import CodeLanguageSelect from '$lib/components/CodeLanguageSelect.svelte';
-	import MorphText from '$lib/components/MorphText.svelte';
-	import ShareCodeDialog from '$lib/components/ShareCodeDialog.svelte';
-	import { Button as UiButton, buttonVariants } from '$lib/components/ui/button';
-	import { Card } from '$lib/components/ui/card';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import { toasts } from '$lib/toasts.svelte';
-	import { fileTypeMeta } from '$lib/file-icons';
-	import { fileMediaKind } from '$lib/file-preview';
-	import { copyText } from '$lib/utils';
+	import CodeLanguageSelect from '#lib/components/CodeLanguageSelect.svelte';
+	import DownloadWarningDialog from '#lib/components/DownloadWarningDialog.svelte';
+	import FilePreviewFallback from '#lib/components/FilePreviewFallback.svelte';
+	import MorphText from '#lib/components/MorphText.svelte';
+	import PsdPreview from '#lib/components/PsdPreview.svelte';
+	import PublicShareHeader from '#lib/components/PublicShareHeader.svelte';
+	import ScanStatus from '#lib/components/ScanStatus.svelte';
+	import ShareCodeDialog from '#lib/components/ShareCodeDialog.svelte';
+	import { Button as UiButton, buttonVariants } from '#lib/components/ui/button/index.ts';
+	import { Card } from '#lib/components/ui/card/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { toasts } from '#lib/toasts.svelte.ts';
+	import { fileTypeMeta } from '#lib/file-icons.ts';
+	import { fileMediaKind } from '#lib/file-preview.ts';
+	import { isPsdPreviewable } from '#lib/psd-preview.ts';
+	import { cn, copyText } from '#lib/utils.ts';
 	import type { ActionData, PageData } from './$types';
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
@@ -90,6 +95,7 @@
 							? `Text paste · ${formatBytes(share.sizeBytes)} on ${brand.name}`
 							: (share.targetUrl ?? `Link shared on ${brand.name}`),
 	);
+
 	const socialImage = $derived(
 		share.kind === 'image' && !share.locked && !share.oneTimePreview
 			? `${page.url.origin}${rawUrl}`
@@ -187,6 +193,8 @@
 	let archiveSearch = $state('');
 	let archiveCurrentFolderPath = $state('');
 	let shareOpen = $state(false);
+	let downloadWarningOpen = $state(false);
+	let pendingDownload = $state<{ href: string; filename: string } | null>(null);
 	const shareCodeTarget = $derived(
 		share.locked || share.oneTimePreview || share.status !== 'ready'
 			? null
@@ -215,7 +223,7 @@
 			if (document.fullscreenElement) await document.exitFullscreen();
 			else await document.documentElement.requestFullscreen();
 		} catch {
-			toasts.error('Fullscreen is not available in this browser.');
+			toasts.error('Fullscreen unavailable', 'Your browser could not enter fullscreen mode.');
 		}
 	}
 
@@ -248,6 +256,14 @@
 			!share.locked &&
 			!share.oneTimePreview &&
 			share.archive !== undefined,
+	);
+	const canPreviewPsd = $derived(
+		share.kind === 'file' &&
+			share.status === 'ready' &&
+			!share.locked &&
+			!share.oneTimePreview &&
+			!share.previewDisabled &&
+			isPsdPreviewable(share),
 	);
 	const archiveEntries = $derived(
 		share.archive
@@ -310,9 +326,15 @@
 						: 'Open paste'
 					: 'Open link',
 	);
+
+	const oneTimeSavesFile = $derived(
+		share.kind === 'file' ||
+			((share.kind === 'image' || share.kind === 'text') && share.previewDisabled),
+	);
 	const dimensions = $derived(
 		share.width && share.height ? `${share.width} × ${share.height}` : 'Processing',
 	);
+
 	const targetHost = $derived.by(() => {
 		try {
 			return new URL(share.targetUrl ?? '').hostname;
@@ -327,18 +349,21 @@
 
 	$effect(() => {
 		if (share.status !== 'processing') return;
-		const timer = window.setInterval(() => void invalidateAll(), 2000);
+		const timer = window.setInterval(() => void refreshAll(), 2000);
 		return () => window.clearInterval(timer);
 	});
 
 	function selectLines(start: number, end: number): void {
 		lineHighlights = [{ start, end }];
-		replaceState(`${page.url.pathname}${page.url.search}${lineHighlightHash(start, end)}`, {});
+		goto(`${page.url.pathname}${page.url.search}${lineHighlightHash(start, end)}`, {
+			shallow: true,
+			replace: true,
+		});
 	}
 
 	function clearLines(): void {
 		lineHighlights = undefined;
-		replaceState(`${page.url.pathname}${page.url.search}`, {});
+		goto(`${page.url.pathname}${page.url.search}`, { shallow: true, replace: true });
 	}
 
 	function selectArchiveLines(start: number, end: number): void {
@@ -663,7 +688,7 @@
 		highlights?: LineHighlight[],
 		raw?: boolean,
 	): void {
-		replaceState(archivePreviewUrl(path, highlights, raw), {});
+		goto(archivePreviewUrl(path, highlights, raw), { shallow: true, replace: true });
 	}
 
 	function closeArchivePreview(): void {
@@ -778,12 +803,63 @@
 		if (event.key === 'Escape' && archivePreview) closeArchivePreview();
 	}
 
+	function requestDownload(href: string, filename: string): void {
+		pendingDownload = {
+			href: new URL(href, page.url.origin).href,
+			filename,
+		};
+		downloadWarningOpen = true;
+	}
+
+	function interceptDownloads(node: HTMLElement) {
+		function handleClick(event: MouseEvent): void {
+			if (share.kind !== 'image' && share.kind !== 'file') return;
+			if (!(event.target instanceof Element)) return;
+			const link = event.target.closest<HTMLAnchorElement>('a[download]');
+			if (!link || !node.contains(link)) return;
+
+			event.preventDefault();
+			requestDownload(link.href, link.getAttribute('download') || share.originalName);
+		}
+
+		node.addEventListener('click', handleClick);
+		return {
+			destroy: () => node.removeEventListener('click', handleClick),
+		};
+	}
+
+	function handleOneTimeDownload(event: MouseEvent): void {
+		if (!oneTimeSavesFile) return;
+		event.preventDefault();
+		requestDownload(oneTimeHref, share.originalName);
+	}
+
+	function confirmDownload(): void {
+		if (!pendingDownload || share.scanStatus === 'infected') return;
+		const { href, filename } = pendingDownload;
+		downloadWarningOpen = false;
+		pendingDownload = null;
+
+		const link = document.createElement('a');
+		link.href = href;
+		link.download = filename;
+		link.style.display = 'none';
+		document.body.appendChild(link);
+		link.click();
+		link.remove();
+	}
+
+	function closeDownloadWarning(): void {
+		downloadWarningOpen = false;
+		pendingDownload = null;
+	}
+
 	async function copy(value: string, message: string): Promise<void> {
 		try {
 			await copyText(value);
-			toasts.success(message);
+			toasts.success(message, 'Ready to paste.');
 		} catch {
-			toasts.error('Could not copy');
+			toasts.error('Could not copy to clipboard', 'Select the text and copy it manually.');
 		}
 	}
 </script>
@@ -831,42 +907,58 @@
 	{/if}
 {/snippet}
 
-<div class="page-enter" class:h-full={data.fullscreen}>
-	{#if share.kind === 'image' || share.kind === 'file'}
-		{#if share.scanStatus === 'clean'}
-			<div class="mb-3 flex sm:mb-4">
-				<span
-					class="border-green/20 bg-green/8 text-green inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-medium"
-				>
-					<ShieldCheck class="size-3.5" aria-hidden="true" />
-					Scanned for malicious content
-				</span>
-			</div>
-		{:else if share.scanStatus === 'unscanned'}
+<div
+	class={cn('page-enter', data.fullscreen && 'flex h-full min-h-0 flex-col')}
+	use:interceptDownloads
+>
+	{#if share.private}
+		<div class={cn('mb-4 shrink-0', data.fullscreen && 'px-4 pt-4 sm:px-6 lg:px-8')}>
 			<div
-				class="border-yellow/20 bg-yellow/8 text-yellow mb-3 flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-[11px] leading-5 sm:mb-4"
-				role="status"
+				class={cn(
+					'border-yellow/25 bg-yellow/[0.06] mx-auto flex items-start gap-3 rounded-xl border px-4 py-3',
+					data.fullscreen ? 'max-w-6xl' : 'max-w-[1480px]',
+				)}
 			>
-				<ShieldAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-				<p>
-					<span class="font-semibold">Not scanned.</span> This file could not be checked for malicious
-					content.
-				</p>
+				<Lock class="text-yellow mt-0.5 size-4 shrink-0" aria-hidden="true" />
+				<div>
+					<p class="text-yellow text-xs font-semibold">Private share</p>
+					<p class="text-subtext0 mt-0.5 text-xs">
+						Sharing is turned off, so only you can view this page while signed in.
+					</p>
+				</div>
 			</div>
-		{/if}
+		</div>
 	{/if}
-	{#if shareCodeTarget}
-		<div class="mb-3 flex justify-end sm:mb-4">
-			<UiButton
-				variant="secondary"
-				size="sm"
-				class="glass h-9 gap-1.5 rounded-full px-3.5 shadow-lg"
-				onclick={() => (shareOpen = true)}
-				aria-label="Share this upload"
+	{#if share.kind === 'image' || share.kind === 'file' || shareCodeTarget}
+		<div class={cn('mb-4 shrink-0', data.fullscreen && 'px-4 pt-4 sm:px-6 lg:px-8')}>
+			<div
+				class={cn(
+					'mx-auto flex w-full flex-wrap items-center justify-between gap-2',
+					data.fullscreen ? 'max-w-6xl' : 'max-w-[1480px]',
+				)}
 			>
-				<Share2 class="size-3.5" aria-hidden="true" />
-				Share / QR
-			</UiButton>
+				<div class="flex min-h-8 items-center">
+					{#if share.kind === 'image' || share.kind === 'file'}
+						<ScanStatus status={share.scanStatus} />
+					{:else}
+						<p class="text-overlay0 font-mono text-[9px] tracking-[0.12em] uppercase">
+							Shared {label}
+						</p>
+					{/if}
+				</div>
+				{#if shareCodeTarget}
+					<UiButton
+						variant="secondary"
+						size="sm"
+						class="h-9 gap-1.5 rounded-full px-3.5 shadow-lg"
+						onclick={() => (shareOpen = true)}
+						aria-label="Share this upload"
+					>
+						<Share2 class="size-3.5" aria-hidden="true" />
+						Share / QR
+					</UiButton>
+				{/if}
+			</div>
 		</div>
 	{/if}
 	{#if share.locked}
@@ -923,6 +1015,7 @@
 			<UiButton
 				class="mt-6 w-full"
 				href={oneTimeHref}
+				onclick={handleOneTimeDownload}
 				data-sveltekit-preload-data="off"
 				data-sveltekit-reload
 			>
@@ -1055,7 +1148,7 @@
 		</div>
 	{:else if share.kind === 'file'}
 		{#if canPreviewDocument}
-			<div class="bg-page relative h-full w-full overflow-hidden">
+			<div class="bg-page relative min-h-0 w-full flex-1 overflow-hidden">
 				<DocViewer
 					src={rawUrl}
 					filename={share.originalName}
@@ -1093,7 +1186,7 @@
 				</div>
 			</div>
 		{:else if mediaKind === 'video'}
-			<div class="bg-page relative h-full w-full overflow-hidden">
+			<div class="bg-page relative min-h-0 w-full flex-1 overflow-hidden">
 				<div class="flex size-full items-center justify-center bg-black p-2 sm:p-4">
 					<!-- svelte-ignore a11y_media_has_caption (user-uploaded media has no caption track) -->
 					<video
@@ -1137,10 +1230,10 @@
 			</div>
 		{:else if mediaKind === 'audio'}
 			<div
-				class="bg-page flex h-full w-full items-center justify-center overflow-hidden p-4 sm:p-8"
+				class="bg-page flex min-h-0 w-full flex-1 items-start justify-center overflow-y-auto p-4 sm:p-8"
 			>
 				<div
-					class="bg-mantle/85 w-full max-w-xl rounded-[var(--radius-3xl)] border border-white/[0.08] p-6 text-center shadow-[0_24px_80px_rgba(0,0,0,0.28)] sm:p-9"
+					class="bg-mantle/85 my-auto w-full max-w-xl rounded-[var(--radius-3xl)] border border-white/[0.08] p-6 text-center shadow-[0_24px_80px_rgba(0,0,0,0.28)] sm:p-9"
 				>
 					<span
 						class="border-lavender/20 bg-lavender/10 text-lavender mx-auto grid size-16 place-items-center rounded-2xl border"
@@ -1176,7 +1269,7 @@
 				</div>
 			</div>
 		{:else if canPreviewTextFile}
-			<div class="bg-page relative h-full w-full overflow-hidden">
+			<div class="bg-page relative min-h-0 w-full flex-1 overflow-hidden">
 				<div class="absolute inset-0">
 					<CodeEditor
 						value={textFileContent}
@@ -1191,7 +1284,7 @@
 					/>
 				</div>
 				<div
-					class="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-wrap items-end justify-between gap-2 p-3 sm:p-4"
+					class="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-wrap items-end justify-between gap-2 p-2 sm:p-4"
 				>
 					<div class="glass pointer-events-auto flex items-center gap-2 rounded-2xl px-3 py-2">
 						<Braces class="text-mauve size-3.5" aria-hidden="true" />
@@ -1243,304 +1336,365 @@
 		{:else if canPreviewArchive}
 			{@const archive = share.archive}
 			{#if archive}
-				<div class="bg-page relative flex h-full w-full flex-col overflow-hidden">
-					<div class="min-h-0 flex-1 overflow-y-auto px-3 pt-5 pb-24 sm:px-6 sm:pt-8">
-						<div class="mx-auto flex w-full max-w-4xl flex-col gap-5">
-							<div class="flex items-center gap-4 px-1 sm:px-2">
-								<div
-									class="bg-mauve/10 text-mauve ring-mauve/20 grid size-12 shrink-0 place-items-center rounded-2xl ring-1"
+				<div class="bg-page relative flex min-h-0 w-full flex-1 flex-col overflow-hidden">
+					<div class="min-h-0 flex-1 overflow-y-auto px-4 pt-2 pb-8 sm:px-6 sm:pt-3 lg:px-8">
+						<div class="mx-auto flex w-full max-w-6xl flex-col gap-4">
+							<PublicShareHeader
+								icon={Archive}
+								eyebrow="Archive share"
+								name={share.name}
+								meta={[
+									archive.format.toUpperCase(),
+									`${archiveEntries.length} entries`,
+									`${formatBytes(share.sizeBytes)} archive`,
+								]}
+							>
+								<UiButton href={rawUrl} download={share.originalName} class="h-10 px-4">
+									<Download class="size-4" aria-hidden="true" />
+									Download archive
+								</UiButton>
+								<UiButton
+									variant="secondary"
+									class="h-10 px-3"
+									onclick={() => copy(canonicalUrl, 'Link copied')}
 								>
-									<Archive class="size-5" aria-hidden="true" />
-								</div>
+									<Link2 class="size-4" aria-hidden="true" />
+									Copy link
+								</UiButton>
+								{@render fullscreenControl()}
+							</PublicShareHeader>
+
+							<div class="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
 								<div class="min-w-0">
-									<p class="eyebrow">Archive contents</p>
-									<h1
-										class="text-text mt-1 truncate text-[clamp(1.25rem,3vw,1.7rem)] leading-tight font-semibold tracking-[-0.04em]"
-									>
-										{share.name}
-									</h1>
-									<p
-										class="text-overlay0 mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[9px] tracking-[0.1em] uppercase"
-									>
-										<span>{archive.format.toUpperCase()}</span>
-										<span aria-hidden="true">·</span>
-										<span>{archiveEntries.length} entries</span>
-										<span aria-hidden="true">·</span>
-										<span>{formatBytes(archiveTotalSize)}</span>
-									</p>
-								</div>
-							</div>
+									<div class="glass overflow-hidden rounded-2xl">
+										<div class="border-b border-white/[0.055] px-4 py-3 sm:px-5">
+											<div class="flex items-center justify-between gap-3">
+												<p
+													class="text-subtext0 font-mono text-[10px] font-semibold tracking-[0.12em] uppercase"
+												>
+													Contents
+												</p>
 
-							<div class="glass overflow-hidden rounded-2xl">
-								<div class="border-b border-white/[0.055] px-4 py-3 sm:px-5">
-									<div class="flex items-center justify-between gap-3">
-										<p
-											class="text-subtext0 font-mono text-[10px] font-semibold tracking-[0.12em] uppercase"
-										>
-											Contents
-										</p>
-										<p class="text-overlay0 font-mono text-[9px] tracking-[0.08em] uppercase">
-											{#if archiveSearchQuery}
-												{archiveVisibleFileCount}
-												{archiveVisibleFileCount === 1 ? 'match' : 'matches'}
-											{:else if archiveCurrentFolderPath}
-												{archiveCurrentFolder?.fileCount ?? 0}
-												{archiveCurrentFolder?.fileCount === 1 ? 'file' : 'files'}
-											{:else if archive.truncated}
-												First {archiveEntries.length} entries
-											{:else}
-												{archiveEntries.length} entries
-											{/if}
-										</p>
-									</div>
-									<div class="relative mt-3">
-										<Search
-											class="text-overlay0 pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2"
-											aria-hidden="true"
-										/>
-										<Input
-											class="bg-crust/25 h-9 pr-9 pl-9 font-mono text-[11px]"
-											type="search"
-											placeholder="Search filenames…"
-											aria-label="Search archive filenames"
-											bind:value={archiveSearch}
-										/>
-										{#if archiveSearch}
-											<UiButton
-												variant="ghost"
-												size="icon-sm"
-												class="absolute top-1/2 right-1 -translate-y-1/2"
-												aria-label="Clear archive search"
-												onclick={() => (archiveSearch = '')}
+												<p class="text-overlay0 font-mono text-[9px] tracking-[0.08em] uppercase">
+													{#if archiveSearchQuery}
+														{archiveVisibleFileCount}
+														{archiveVisibleFileCount === 1 ? 'match' : 'matches'}
+													{:else if archiveCurrentFolderPath}
+														{archiveCurrentFolder?.fileCount ?? 0}
+														{archiveCurrentFolder?.fileCount === 1 ? 'file' : 'files'}
+													{:else if archive.truncated}
+														First {archiveEntries.length} entries
+													{:else}
+														{archiveEntries.length} entries
+													{/if}
+												</p>
+											</div>
+											<div class="relative mt-3">
+												<Search
+													class="text-overlay0 pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2"
+													aria-hidden="true"
+												/>
+												<Input
+													class="bg-crust/25 h-9 pr-9 pl-9 font-mono text-[11px]"
+													type="search"
+													placeholder="Search filenames…"
+													aria-label="Search archive filenames"
+													bind:value={archiveSearch}
+												/>
+												{#if archiveSearch}
+													<UiButton
+														variant="ghost"
+														size="icon-sm"
+														class="absolute top-1/2 right-1 -translate-y-1/2"
+														aria-label="Clear archive search"
+														onclick={() => (archiveSearch = '')}
+														><X class="size-3.5" aria-hidden="true" /></UiButton
+													>
+												{/if}
+											</div>
+											<nav
+												class="mt-3 flex min-w-0 items-center gap-0.5 overflow-x-auto pb-0.5"
+												aria-label="Archive folder breadcrumb"
 											>
-												<X class="size-3.5" aria-hidden="true" />
-											</UiButton>
-										{/if}
-									</div>
-									<nav
-										class="mt-3 flex min-w-0 items-center gap-0.5 overflow-x-auto pb-0.5"
-										aria-label="Archive folder breadcrumb"
-									>
-										<button
-											type="button"
-											class="flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-1 font-mono text-[10px] font-semibold tracking-[0.08em] uppercase transition-colors {!archiveCurrentFolderPath
-												? 'text-text'
-												: 'text-overlay0 hover:text-subtext0'}"
-											aria-current={!archiveCurrentFolderPath ? 'page' : undefined}
-											onclick={() => openArchiveFolder('')}
-										>
-											<Folder class="size-3" aria-hidden="true" />
-											All files
-										</button>
-										{#each archiveBreadcrumbs as crumb (crumb.path)}
-											<ChevronRight class="text-overlay0 size-3 shrink-0" aria-hidden="true" />
-											<button
-												type="button"
-												class="max-w-[12rem] shrink-0 truncate rounded-md px-1.5 py-1 font-mono text-[10px] font-semibold tracking-[0.08em] uppercase transition-colors {crumb.path ===
-												archiveCurrentFolderPath
-													? 'text-text'
-													: 'text-overlay0 hover:text-subtext0'}"
-												aria-current={crumb.path === archiveCurrentFolderPath ? 'page' : undefined}
-												title={crumb.path}
-												onclick={() => openArchiveFolder(crumb.path)}
-											>
-												{crumb.name}
-											</button>
-										{/each}
-									</nav>
-								</div>
-
-								{#if archiveEntries.length === 0}
-									<p class="text-overlay0 px-5 py-10 text-center text-sm">
-										No readable entries in this archive.
-									</p>
-								{:else if archiveRows.length === 0}
-									<div class="px-5 py-10 text-center">
-										{#if archiveSearchQuery}
-											<p class="text-subtext0 text-sm">
-												No files match “{archiveSearch.trim()}”.
-											</p>
-											<button
-												type="button"
-												class="text-mauve hover:text-text mt-2 rounded text-[11px] transition-colors focus-visible:outline-none"
-												onclick={() => (archiveSearch = '')}
-											>
-												Clear search
-											</button>
-										{:else if archiveCurrentFolderPath}
-											<p class="text-subtext0 text-sm">This folder is empty.</p>
-											<button
-												type="button"
-												class="text-mauve hover:text-text mt-2 rounded text-[11px] transition-colors focus-visible:outline-none"
-												onclick={() =>
-													openArchiveFolder(archiveParentPath(archiveCurrentFolderPath))}
-											>
-												Back to parent folder
-											</button>
-										{:else}
-											<p class="text-overlay0 text-sm">No readable entries in this archive.</p>
-										{/if}
-									</div>
-								{:else}
-									<div class="divide-y divide-white/[0.045]">
-										{#each archiveRows as row (row.type === 'folder' ? `folder:${row.folder.path}` : `file:${row.entry.path}`)}
-											{#if row.type === 'folder'}
 												<button
 													type="button"
-													class="group grid w-full grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-2.5 px-4 py-2.5 text-left transition-colors hover:bg-white/[0.035] focus-visible:bg-white/[0.045] focus-visible:outline-none sm:px-5"
-													onclick={() => openArchiveFolder(row.folder.path)}
-													aria-label={`Open folder ${row.folder.name}`}
-													title={`Open ${row.folder.name}`}
+													class="flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-1 font-mono text-[10px] font-semibold tracking-[0.08em] uppercase transition-colors {!archiveCurrentFolderPath
+														? 'text-text'
+														: 'text-overlay0 hover:text-subtext0'}"
+													aria-current={!archiveCurrentFolderPath ? 'page' : undefined}
+													onclick={() => openArchiveFolder('')}
 												>
-													<span
-														class="bg-lavender/10 text-lavender grid size-8 place-items-center rounded-lg"
-													>
-														<Folder class="size-3.5" aria-hidden="true" />
-													</span>
-													<p class="text-subtext1 truncate text-[13px] font-medium">
-														{row.folder.name}
-													</p>
-													<span class="text-overlay0 shrink-0 font-mono text-[9px] tabular-nums">
-														{#if row.folder.fileCount === 0}
-															Empty
-														{:else}
-															{row.folder.fileCount}
-															{row.folder.fileCount === 1 ? 'file' : 'files'}
-														{/if}
-													</span>
-													<ChevronRight
-														class="text-overlay0 size-3.5 transition-transform group-hover:translate-x-0.5"
-														aria-hidden="true"
-													/>
+													<Folder class="size-3" aria-hidden="true" />
+													All files
 												</button>
-											{:else}
-												{@const entry = row.entry}
-												{#if entry.previewKind}
+												{#each archiveBreadcrumbs as crumb (crumb.path)}
+													<ChevronRight class="text-overlay0 size-3 shrink-0" aria-hidden="true" />
 													<button
 														type="button"
-														class="group grid w-full grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-2.5 px-4 py-2.5 text-left transition-colors hover:bg-white/[0.035] focus-visible:bg-white/[0.045] focus-visible:outline-none sm:px-5"
-														onclick={() => void openArchiveEntry(entry)}
-														aria-label={`Preview ${archiveEntryName(entry.path)}`}
-														aria-haspopup="dialog"
+														class="max-w-[12rem] shrink-0 truncate rounded-md px-1.5 py-1 font-mono text-[10px] font-semibold tracking-[0.08em] uppercase transition-colors {crumb.path ===
+														archiveCurrentFolderPath
+															? 'text-text'
+															: 'text-overlay0 hover:text-subtext0'}"
+														aria-current={crumb.path === archiveCurrentFolderPath
+															? 'page'
+															: undefined}
+														title={crumb.path}
+														onclick={() => openArchiveFolder(crumb.path)}
 													>
-														<span
-															class="grid size-8 place-items-center rounded-lg {entry.previewKind ===
-															'image'
-																? 'bg-mauve/10 text-mauve'
-																: 'bg-lavender/10 text-lavender'}"
-														>
-															{#if entry.previewKind === 'image'}
-																<ImageIcon class="size-3.5" aria-hidden="true" />
-															{:else}
-																<FileText class="size-3.5" aria-hidden="true" />
-															{/if}
-														</span>
-														<div class="min-w-0">
-															<p
-																class="text-subtext1 truncate text-[13px] font-medium"
-																title={entry.path}
-															>
-																{archiveEntryName(entry.path)}
-															</p>
-															{#if archiveSearchQuery}
-																<p
-																	class="text-overlay0 truncate font-mono text-[9px]"
-																	title={entry.path}
-																>
-																	{archiveSearchPath(entry.path)}
-																</p>
-															{/if}
-														</div>
-														<span class="text-overlay0 shrink-0 font-mono text-[10px] tabular-nums">
-															{formatBytes(entry.size)}
-														</span>
-														<ChevronRight
-															class="text-overlay0 size-3.5 transition-transform group-hover:translate-x-0.5"
-															aria-hidden="true"
-														/>
+														{crumb.name}
+													</button>
+												{/each}
+											</nav>
+										</div>
+
+										{#if archiveCurrentFolderPath}
+											<button
+												type="button"
+												class="group grid w-full grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-2.5 border-b border-white/[0.045] px-4 py-2.5 text-left transition-colors hover:bg-white/[0.035] focus-visible:bg-white/[0.045] focus-visible:outline-none sm:px-5"
+												onclick={() =>
+													openArchiveFolder(archiveParentPath(archiveCurrentFolderPath))}
+												aria-label="Go to parent folder"
+												title="Go to parent folder"
+											>
+												<span
+													class="bg-surface0/50 text-subtext0 grid size-8 place-items-center rounded-lg"
+												>
+													<FolderUp class="size-3.5" aria-hidden="true" />
+												</span>
+												<p class="text-subtext1 truncate text-[13px] font-medium">..</p>
+												<span class="text-overlay0 shrink-0 font-mono text-[9px]">
+													Parent folder
+												</span>
+												<ChevronRight
+													class="text-overlay0 size-3.5 rotate-180 transition-transform group-hover:-translate-x-0.5"
+													aria-hidden="true"
+												/>
+											</button>
+										{/if}
+
+										{#if archiveEntries.length === 0}
+											<p class="text-overlay0 px-5 py-10 text-center text-sm">
+												No readable entries in this archive.
+											</p>
+										{:else if archiveRows.length === 0}
+											<div class="px-5 py-10 text-center">
+												{#if archiveSearchQuery}
+													<p class="text-subtext0 text-sm">
+														No files match “{archiveSearch.trim()}”.
+													</p>
+													<button
+														type="button"
+														class="text-mauve hover:text-text mt-2 rounded text-[11px] transition-colors focus-visible:outline-none"
+														onclick={() => (archiveSearch = '')}>Clear search</button
+													>
+												{:else if archiveCurrentFolderPath}
+													<p class="text-subtext0 text-sm">This folder is empty.</p>
+													<button
+														type="button"
+														class="text-mauve hover:text-text mt-2 rounded text-[11px] transition-colors focus-visible:outline-none"
+														onclick={() =>
+															openArchiveFolder(archiveParentPath(archiveCurrentFolderPath))}
+													>
+														Back to parent folder
 													</button>
 												{:else}
-													{@const entryMeta = fileTypeMeta({ originalName: entry.path })}
-													{@const EntryIcon = entryMeta.icon}
-													<div
-														class="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 px-4 py-2.5 sm:px-5"
-													>
-														<span class="grid size-8 place-items-center rounded-lg bg-white/[0.04]">
-															<EntryIcon class={`size-3.5 ${entryMeta.tone}`} aria-hidden="true" />
-														</span>
-														<div class="min-w-0">
-															<p
-																class="text-subtext1 truncate text-[13px] font-medium"
-																title={entry.path}
-															>
-																{archiveEntryName(entry.path)}
-															</p>
-															{#if archiveSearchQuery}
-																<p
-																	class="text-overlay0 truncate font-mono text-[9px]"
-																	title={entry.path}
-																>
-																	{archiveSearchPath(entry.path)}
-																</p>
-															{/if}
-														</div>
-														<span class="text-overlay0 shrink-0 font-mono text-[10px] tabular-nums">
-															{formatBytes(entry.size)}
-														</span>
-													</div>
+													<p class="text-overlay0 text-sm">No readable entries in this archive.</p>
 												{/if}
-											{/if}
-										{/each}
+											</div>
+										{:else}
+											<div class="divide-y divide-white/[0.045]">
+												{#each archiveRows as row (row.type === 'folder' ? `folder:${row.folder.path}` : `file:${row.entry.path}`)}
+													{#if row.type === 'folder'}
+														<button
+															type="button"
+															class="group grid w-full grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-2.5 px-4 py-2.5 text-left transition-colors hover:bg-white/[0.035] focus-visible:bg-white/[0.045] focus-visible:outline-none sm:px-5"
+															onclick={() => openArchiveFolder(row.folder.path)}
+															aria-label={`Open folder ${row.folder.name}`}
+															title={`Open ${row.folder.name}`}
+														>
+															<span
+																class="bg-lavender/10 text-lavender grid size-8 place-items-center rounded-lg"
+															>
+																<Folder class="size-3.5" aria-hidden="true" />
+															</span>
+															<p class="text-subtext1 truncate text-[13px] font-medium">
+																{row.folder.name}
+															</p>
+															<span
+																class="text-overlay0 shrink-0 font-mono text-[9px] tabular-nums"
+															>
+																{#if row.folder.fileCount === 0}
+																	Empty
+																{:else}
+																	{row.folder.fileCount}
+																	{row.folder.fileCount === 1 ? 'file' : 'files'}
+																{/if}
+															</span>
+															<ChevronRight
+																class="text-overlay0 size-3.5 transition-transform group-hover:translate-x-0.5"
+																aria-hidden="true"
+															/>
+														</button>
+													{:else}
+														{@const entry = row.entry}
+														{#if entry.previewKind}
+															<button
+																type="button"
+																class="group grid w-full grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-2.5 px-4 py-2.5 text-left transition-colors hover:bg-white/[0.035] focus-visible:bg-white/[0.045] focus-visible:outline-none sm:px-5"
+																onclick={() => void openArchiveEntry(entry)}
+																aria-label={`Preview ${archiveEntryName(entry.path)}`}
+																aria-haspopup="dialog"
+															>
+																<span
+																	class="grid size-8 place-items-center rounded-lg {entry.previewKind ===
+																	'image'
+																		? 'bg-mauve/10 text-mauve'
+																		: 'bg-lavender/10 text-lavender'}"
+																>
+																	{#if entry.previewKind === 'image'}
+																		<ImageIcon class="size-3.5" aria-hidden="true" />
+																	{:else}
+																		<FileText class="size-3.5" aria-hidden="true" />
+																	{/if}
+																</span>
+																<div class="min-w-0">
+																	<p
+																		class="text-subtext1 truncate text-[13px] font-medium"
+																		title={entry.path}
+																	>
+																		{archiveEntryName(entry.path)}
+																	</p>
+																	{#if archiveSearchQuery}
+																		<p
+																			class="text-overlay0 truncate font-mono text-[9px]"
+																			title={entry.path}
+																		>
+																			{archiveSearchPath(entry.path)}
+																		</p>
+																	{/if}
+																</div>
+																<span
+																	class="text-overlay0 shrink-0 font-mono text-[10px] tabular-nums"
+																>
+																	{formatBytes(entry.size)}
+																</span>
+																<ChevronRight
+																	class="text-overlay0 size-3.5 transition-transform group-hover:translate-x-0.5"
+																	aria-hidden="true"
+																/>
+															</button>
+														{:else}
+															{@const entryMeta = fileTypeMeta({ originalName: entry.path })}
+															{@const EntryIcon = entryMeta.icon}
+															<div
+																class="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 px-4 py-2.5 sm:px-5"
+															>
+																<span
+																	class="grid size-8 place-items-center rounded-lg bg-white/[0.04]"
+																>
+																	<EntryIcon
+																		class={`size-3.5 ${entryMeta.tone}`}
+																		aria-hidden="true"
+																	/>
+																</span>
+																<div class="min-w-0">
+																	<p
+																		class="text-subtext1 truncate text-[13px] font-medium"
+																		title={entry.path}
+																	>
+																		{archiveEntryName(entry.path)}
+																	</p>
+																	{#if archiveSearchQuery}
+																		<p
+																			class="text-overlay0 truncate font-mono text-[9px]"
+																			title={entry.path}
+																		>
+																			{archiveSearchPath(entry.path)}
+																		</p>
+																	{/if}
+																</div>
+																<span
+																	class="text-overlay0 shrink-0 font-mono text-[10px] tabular-nums"
+																>
+																	{formatBytes(entry.size)}
+																</span>
+															</div>
+														{/if}
+													{/if}
+												{/each}
+											</div>
+										{/if}
 									</div>
-								{/if}
 
-								<div class="border-t border-white/[0.055] px-4 py-3 sm:px-5">
-									<p class="text-overlay0 text-[10px] leading-relaxed">
-										Search filenames, open folders to browse, or select a text or image file to
-										preview it. Download the archive to open other files.
-									</p>
+									{#if archive.truncated}
+										<p class="text-overlay0 px-1 text-[10px]">
+											Preview limited to the first {archiveEntries.length} entries. Download the archive
+											to see the rest.
+										</p>
+									{/if}
 								</div>
-							</div>
 
-							{#if archive.truncated}
-								<p class="text-overlay0 px-1 text-[10px]">
-									Preview limited to the first {archiveEntries.length} entries. Download the archive to
-									see the rest.
-								</p>
-							{/if}
-						</div>
-					</div>
-					<div
-						class="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-wrap items-end justify-between gap-2 p-3 sm:p-4"
-					>
-						<div class="glass pointer-events-auto flex items-center gap-2 rounded-2xl px-3 py-2">
-							<Archive class="text-mauve size-3.5" aria-hidden="true" />
-							<span
-								class="text-subtext0 font-mono text-[10px] font-semibold tracking-[0.1em] uppercase"
-							>
-								{archive.format.toUpperCase()}
-							</span>
-						</div>
-						<div class="glass pointer-events-auto flex items-center gap-1 rounded-2xl p-1.5">
-							<a
-								class={buttonVariants({ variant: 'ghost', size: 'icon-sm' })}
-								href={rawUrl}
-								download={share.originalName}
-								aria-label="Download archive"
-								title="Download archive"
-							>
-								<Download class="size-4" aria-hidden="true" />
-							</a>
-							<UiButton
-								variant="ghost"
-								size="icon-sm"
-								onclick={() => copy(canonicalUrl, 'Link copied')}
-								aria-label="Copy link"
-								title="Copy link"
-							>
-								<Link2 class="size-4" aria-hidden="true" />
-							</UiButton>
-							{@render fullscreenControl()}
+								<aside class="flex flex-col gap-4 lg:sticky lg:top-2">
+									<div class="glass rounded-2xl p-4">
+										<div class="flex items-center gap-2 border-b border-white/[0.055] pb-3">
+											<span
+												class="bg-mauve/10 text-mauve grid size-7 place-items-center rounded-lg"
+											>
+												<Archive class="size-3.5" aria-hidden="true" />
+											</span>
+											<p class="eyebrow">Archive details</p>
+										</div>
+										<dl class="divide-y divide-white/[0.045] text-[11px]">
+											<div class="flex items-center justify-between gap-3 py-2.5">
+												<dt class="text-overlay0 text-[9px] tracking-[0.08em] uppercase">Format</dt>
+												<dd class="text-subtext1 font-mono uppercase">{archive.format}</dd>
+											</div>
+											<div class="flex items-center justify-between gap-3 py-2.5">
+												<dt class="text-overlay0 text-[9px] tracking-[0.08em] uppercase">
+													{archive.truncated ? 'Preview entries' : 'Entries'}
+												</dt>
+												<dd class="text-subtext1 font-mono tabular-nums">
+													{archiveEntries.length}
+												</dd>
+											</div>
+											<div class="flex items-center justify-between gap-3 py-2.5">
+												<dt class="text-overlay0 text-[9px] tracking-[0.08em] uppercase">
+													{archive.truncated ? 'Preview size' : 'Expanded'}
+												</dt>
+												<dd class="text-subtext1 font-mono tabular-nums">
+													{formatBytes(archiveTotalSize)}
+												</dd>
+											</div>
+											<div class="flex items-center justify-between gap-3 py-2.5">
+												<dt class="text-overlay0 text-[9px] tracking-[0.08em] uppercase">
+													Archive
+												</dt>
+												<dd class="text-subtext1 font-mono tabular-nums">
+													{formatBytes(share.sizeBytes)}
+												</dd>
+											</div>
+											<div class="flex items-center justify-between gap-3 py-2.5">
+												<dt class="text-overlay0 text-[9px] tracking-[0.08em] uppercase">Shared</dt>
+												<dd class="text-subtext1 text-right">{formatDate(share.createdAt)}</dd>
+											</div>
+											<div class="flex items-center justify-between gap-3 py-2.5">
+												<dt class="text-overlay0 text-[9px] tracking-[0.08em] uppercase">Views</dt>
+												<dd class="text-subtext1 font-mono tabular-nums">{share.views}</dd>
+											</div>
+										</dl>
+									</div>
+									<div class="glass rounded-2xl p-4">
+										<div class="flex items-center gap-2">
+											<Eye class="text-lavender size-3.5" aria-hidden="true" />
+											<p class="eyebrow">Preview</p>
+										</div>
+										<p class="text-overlay0 mt-2.5 text-[11px] leading-5">
+											Open folders to browse. Text and image files can be previewed inline; download
+											the archive to open everything else.
+										</p>
+									</div>
+								</aside>
+							</div>
 						</div>
 					</div>
 				</div>
@@ -1736,94 +1890,84 @@
 		{:else}
 			{@const fileMeta = fileTypeMeta(share)}
 			{@const FileShareIcon = fileMeta.icon}
-			<div
-				class="relative flex min-h-[calc(100dvh-12rem)] items-center justify-center overflow-hidden py-8 sm:py-10"
-			>
-				<div
-					aria-hidden="true"
-					class="bg-mauve/[0.06] pointer-events-none absolute top-1/2 left-1/2 size-[30rem] -translate-x-1/2 -translate-y-1/2 rounded-full blur-[120px]"
-				></div>
-				<div class="relative w-full max-w-[540px]">
-					<div class="flex flex-col items-center text-center">
-						<div aria-hidden="true" class="relative mb-8 h-[172px] w-[136px]">
-							<div
-								class="bg-mauve/20 absolute inset-x-4 bottom-0 h-24 rounded-full blur-[42px]"
-							></div>
-							<div
-								class="relative flex h-full w-full flex-col justify-between overflow-hidden rounded-[var(--radius-3xl)] border border-white/[0.09] bg-gradient-to-br from-white/[0.11] via-white/[0.035] to-white/[0.015] p-4 text-left shadow-[0_30px_70px_-38px_rgba(0,0,0,1),inset_0_1px_0_rgba(255,255,255,0.08)]"
-							>
-								<div class="flex items-center justify-between gap-2">
-									<span
-										class="text-mauve font-mono text-[8px] font-semibold tracking-[0.16em] uppercase"
-										>{brand.name} file</span
-									>
-									<FileShareIcon class={`size-3.5 ${fileMeta.tone}`} aria-hidden="true" />
-								</div>
-								<div class="min-w-0">
-									<p
-										class="text-text font-mono text-[1.6rem] leading-none font-bold tracking-[-0.07em] break-all"
-									>
-										{(share.extension || 'file').toUpperCase()}
-									</p>
-									<p class="text-overlay0 mt-2 font-mono text-[9px] tracking-[0.12em] uppercase">
-										{formatBytes(share.sizeBytes)}
-									</p>
-								</div>
+			<div class="mx-auto flex w-full max-w-6xl flex-col gap-4">
+				<PublicShareHeader
+					icon={FileShareIcon}
+					iconTone={`bg-mauve/10 ${fileMeta.tone} ring-mauve/20`}
+					eyebrow="File share"
+					name={share.name}
+					meta={[
+						(share.extension || 'file').toUpperCase(),
+						formatBytes(share.sizeBytes),
+						share.mimeType,
+					]}
+				>
+					<UiButton href={rawUrl} download={share.originalName} class="h-10 px-4">
+						<Download class="size-4" aria-hidden="true" />
+						Download file
+					</UiButton>
+					<UiButton
+						variant="secondary"
+						class="h-10 px-3"
+						onclick={() => copy(canonicalUrl, 'Link copied')}
+					>
+						<Link2 class="size-4" aria-hidden="true" />
+						Copy link
+					</UiButton>
+				</PublicShareHeader>
+
+				<div class="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
+					{#if canPreviewPsd}
+						<PsdPreview
+							src={`${rawUrl}?stream=1`}
+							filename={share.name}
+							sizeBytes={share.sizeBytes}
+						/>
+					{:else}
+						<FilePreviewFallback />
+					{/if}
+
+					<aside class="glass rounded-2xl p-4">
+						<div class="flex items-center gap-2 border-b border-white/[0.055] pb-3">
+							<span class="bg-mauve/10 text-mauve grid size-7 place-items-center rounded-lg">
+								<FileShareIcon class="size-3.5" aria-hidden="true" />
+							</span>
+							<p class="eyebrow">File details</p>
+						</div>
+						<dl class="divide-y divide-white/[0.045] text-[11px]">
+							<div class="flex items-center justify-between gap-3 py-2.5">
+								<dt class="text-overlay0 text-[9px] tracking-[0.08em] uppercase">Format</dt>
+								<dd class="text-subtext1 font-mono uppercase">
+									{(share.extension || 'file').toUpperCase()}
+								</dd>
 							</div>
-						</div>
-
-						<p class="eyebrow">File share</p>
-						<h1
-							class="text-text mt-3 max-w-full text-[clamp(1.55rem,3.2vw,2.1rem)] leading-[1.12] font-semibold tracking-[-0.045em] text-balance break-all"
-						>
-							{share.name}
-						</h1>
-						<p
-							class="text-overlay0 mt-3 flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-1 font-mono text-[9px] tracking-[0.1em] uppercase"
-						>
-							<span>{(share.extension || 'file').toUpperCase()}</span>
-							<span aria-hidden="true">·</span>
-							<span>{formatBytes(share.sizeBytes)}</span>
-							<span aria-hidden="true">·</span>
-							<span class="break-all">{share.mimeType}</span>
-						</p>
-
-						<div
-							class="mt-6 flex max-w-[390px] items-start gap-2.5 rounded-2xl border border-white/[0.065] bg-white/[0.025] px-4 py-3 text-left"
-						>
-							<EyeOff class="text-overlay0 mt-0.5 size-4 shrink-0" aria-hidden="true" />
-							<p class="text-subtext0 text-xs leading-5">
-								This file type can't be previewed here. Download it to open it on your device.
-							</p>
-						</div>
-
-						<div
-							class="mt-7 flex w-full max-w-[340px] flex-col gap-2 sm:max-w-none sm:flex-row sm:justify-center"
-						>
-							<UiButton href={rawUrl} download={share.originalName} class="h-11 px-5">
-								<Download class="size-4" aria-hidden="true" />
-								Download file
-							</UiButton>
-							<UiButton
-								variant="secondary"
-								class="h-11 px-5"
-								onclick={() => copy(canonicalUrl, 'Link copied')}
-							>
-								<Link2 class="size-4" aria-hidden="true" />
-								Copy link
-							</UiButton>
-						</div>
-
-						<p class="text-overlay0 mt-7 text-[10px]">
-							Shared {formatDate(share.createdAt)} · {share.views}
-							{share.views === 1 ? 'view' : 'views'}
-						</p>
-					</div>
+							<div class="flex items-center justify-between gap-3 py-2.5">
+								<dt class="text-overlay0 text-[9px] tracking-[0.08em] uppercase">Size</dt>
+								<dd class="text-subtext1 font-mono tabular-nums">
+									{formatBytes(share.sizeBytes)}
+								</dd>
+							</div>
+							<div class="flex items-center justify-between gap-3 py-2.5">
+								<dt class="text-overlay0 text-[9px] tracking-[0.08em] uppercase">Type</dt>
+								<dd class="text-subtext1 min-w-0 text-right font-mono break-all">
+									{share.mimeType}
+								</dd>
+							</div>
+							<div class="flex items-center justify-between gap-3 py-2.5">
+								<dt class="text-overlay0 text-[9px] tracking-[0.08em] uppercase">Shared</dt>
+								<dd class="text-subtext1 text-right">{formatDate(share.createdAt)}</dd>
+							</div>
+							<div class="flex items-center justify-between gap-3 py-2.5">
+								<dt class="text-overlay0 text-[9px] tracking-[0.08em] uppercase">Views</dt>
+								<dd class="text-subtext1 font-mono tabular-nums">{share.views}</dd>
+							</div>
+						</dl>
+					</aside>
 				</div>
 			</div>
 		{/if}
 	{:else if share.kind === 'text'}
-		<div class="bg-page relative h-full w-full overflow-hidden">
+		<div class="bg-page relative min-h-0 w-full flex-1 overflow-hidden">
 			<div class="absolute inset-0">
 				<CodeEditor
 					value={code}
@@ -1838,21 +1982,24 @@
 				/>
 			</div>
 			<div
-				class="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-wrap items-end justify-between gap-2 p-3 sm:p-4"
+				class="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-wrap items-end justify-between gap-2 p-2 sm:p-4"
 			>
 				<div class="flex items-center gap-2">
 					<div class="glass pointer-events-auto rounded-2xl p-1 pl-2">
 						<CodeLanguageSelect bind:value={languageChoice} />
 					</div>
+
 					<div
-						class="glass text-overlay0 pointer-events-auto flex items-center gap-1.5 rounded-2xl px-2.5 py-2 text-[10px]"
+						class="glass text-overlay0 pointer-events-auto hidden items-center gap-1.5 rounded-2xl px-2.5 py-2 text-[10px] min-[375px]:flex"
 						title="Views"
 					>
 						<Eye class="size-3.5" aria-hidden="true" />
 						<span class="tabular-nums"><MorphText text={String(share.views)} /></span>
 					</div>
 				</div>
-				<div class="glass pointer-events-auto flex items-center gap-1 rounded-2xl p-1.5">
+				<div
+					class="glass pointer-events-auto flex items-center gap-0.5 rounded-2xl p-1 sm:gap-1 sm:p-1.5"
+				>
 					{#if !share.deleteOnRead}
 						<a
 							class={buttonVariants({ variant: 'ghost', size: 'icon-sm' })}
@@ -1887,42 +2034,91 @@
 			</div>
 		</div>
 	{:else if share.kind === 'link'}
-		<Card class="p-6 sm:p-8">
-			<div class="bg-lavender/10 text-lavender grid size-12 place-items-center rounded-2xl">
-				<Link2 class="size-5" aria-hidden="true" />
-			</div>
-			<p class="text-lavender mt-5 font-mono text-[10px] font-semibold tracking-[0.12em] uppercase">
-				{targetHost}
-			</p>
-			<h1 class="text-text mt-2 text-lg leading-7 font-semibold break-all">
-				{share.targetUrl}
-			</h1>
-			<div class="mt-6 flex flex-wrap gap-2">
+		<div class="mx-auto flex w-full max-w-6xl flex-col gap-4">
+			<PublicShareHeader
+				icon={Link2}
+				iconTone="bg-lavender/10 text-lavender ring-lavender/20"
+				eyebrow="Link share"
+				name={share.name}
+				meta={['LINK', targetHost, `${share.views} ${share.views === 1 ? 'view' : 'views'}`]}
+			>
 				{#if share.targetUrl}
-					<UiButton href={share.targetUrl} target="_blank" rel="noreferrer">
+					<UiButton href={share.targetUrl} target="_blank" rel="noreferrer" class="h-10 px-4">
 						<ExternalLink class="size-4" aria-hidden="true" />
 						Open destination
 					</UiButton>
-					<UiButton
-						variant="secondary"
-						onclick={() => copy(share.targetUrl ?? '', 'Destination copied')}
-					>
-						<Copy class="size-4" aria-hidden="true" />
-						Copy destination
-					</UiButton>
 				{/if}
-				<UiButton variant="secondary" onclick={() => copy(canonicalUrl, 'Share link copied')}>
-					<Copy class="size-4" aria-hidden="true" />
-					Copy share link
+				<UiButton
+					variant="secondary"
+					class="h-10 px-3"
+					onclick={() => copy(canonicalUrl, 'Link copied')}
+				>
+					<Link2 class="size-4" aria-hidden="true" />
+					Copy link
 				</UiButton>
+			</PublicShareHeader>
+
+			<div class="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
+				<div class="glass rounded-2xl p-5 sm:p-6">
+					<p class="eyebrow">Destination</p>
+					<a
+						href={share.targetUrl}
+						target="_blank"
+						rel="noreferrer"
+						class="text-text hover:text-lavender mt-2 block text-lg leading-7 font-semibold break-all transition-colors"
+					>
+						{share.targetUrl}
+					</a>
+					<div class="mt-5 flex flex-wrap gap-2">
+						{#if share.targetUrl}
+							<UiButton
+								variant="secondary"
+								class="h-10 px-3"
+								onclick={() => copy(share.targetUrl ?? '', 'Destination copied')}
+							>
+								<Copy class="size-4" aria-hidden="true" />
+								Copy destination
+							</UiButton>
+						{/if}
+					</div>
+				</div>
+
+				<aside class="glass rounded-2xl p-4">
+					<div class="flex items-center gap-2 border-b border-white/[0.055] pb-3">
+						<span class="bg-lavender/10 text-lavender grid size-7 place-items-center rounded-lg">
+							<Link2 class="size-3.5" aria-hidden="true" />
+						</span>
+						<p class="eyebrow">Link details</p>
+					</div>
+					<dl class="divide-y divide-white/[0.045] text-[11px]">
+						<div class="flex items-center justify-between gap-3 py-2.5">
+							<dt class="text-overlay0 text-[9px] tracking-[0.08em] uppercase">Host</dt>
+							<dd class="text-subtext1 min-w-0 text-right font-mono break-all">
+								{targetHost}
+							</dd>
+						</div>
+						<div class="flex items-center justify-between gap-3 py-2.5">
+							<dt class="text-overlay0 text-[9px] tracking-[0.08em] uppercase">Shared</dt>
+							<dd class="text-subtext1 text-right">{formatDate(share.createdAt)}</dd>
+						</div>
+						<div class="flex items-center justify-between gap-3 py-2.5">
+							<dt class="text-overlay0 text-[9px] tracking-[0.08em] uppercase">Views</dt>
+							<dd class="text-subtext1 font-mono tabular-nums">{share.views}</dd>
+						</div>
+					</dl>
+				</aside>
 			</div>
-		</Card>
-		<p class="text-overlay0 mt-5 text-[11px]">
-			Shared {formatDate(share.createdAt)} · {formatBytes(share.sizeBytes)} · {share.views}
-			{share.views === 1 ? 'view' : 'views'}
-		</p>
+		</div>
 	{/if}
 </div>
+
+<DownloadWarningDialog
+	open={downloadWarningOpen}
+	filename={pendingDownload?.filename ?? share.name}
+	scanStatus={share.scanStatus}
+	onconfirm={confirmDownload}
+	onclose={closeDownloadWarning}
+/>
 
 <ShareCodeDialog open={shareOpen} target={shareCodeTarget} onclose={() => (shareOpen = false)} />
 

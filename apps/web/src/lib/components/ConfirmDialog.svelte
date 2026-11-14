@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { AlertTriangle } from '@lucide/svelte';
-	import * as AlertDialog from '$lib/components/ui/alert-dialog';
+	import * as AlertDialog from '#lib/components/ui/alert-dialog/index.ts';
 	import Button from './Button.svelte';
 
 	let {

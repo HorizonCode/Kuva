@@ -1,8 +1,8 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { X } from '@lucide/svelte';
-	import * as Dialog from '$lib/components/ui/dialog';
-	import { cn } from '$lib/utils';
+	import * as Dialog from '#lib/components/ui/dialog/index.ts';
+	import { cn } from '#lib/utils.ts';
 
 	let {
 		open = false,

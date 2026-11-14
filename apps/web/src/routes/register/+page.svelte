@@ -10,15 +10,15 @@
 	import { onMount, tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { Check, Eye, EyeOff, Ticket } from '@lucide/svelte';
-	import { auth } from '$lib/auth.svelte';
-	import { solveCaptcha } from '$lib/captcha';
-	import Button from '$lib/components/Button.svelte';
-	import { Button as UiButton } from '$lib/components/ui/button';
-	import Logo from '$lib/components/Logo.svelte';
-	import { instance } from '$lib/instance.svelte';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import { cn } from '$lib/utils';
+	import { auth } from '#lib/auth.svelte.ts';
+	import { solveCaptcha } from '#lib/captcha.ts';
+	import Button from '#lib/components/Button.svelte';
+	import { Button as UiButton } from '#lib/components/ui/button/index.ts';
+	import Logo from '#lib/components/Logo.svelte';
+	import { instance } from '#lib/instance.svelte.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { cn } from '#lib/utils.ts';
 
 	let username = $state('');
 	let invitationCode = $state('');
@@ -47,11 +47,11 @@
 		void (async () => {
 			const user = await auth.init(true);
 			if (user) {
-				await goto('/gallery', { replaceState: true });
+				await goto('/files', { replace: true });
 				return;
 			}
 			if (await auth.needsSetup()) {
-				await goto('/setup', { replaceState: true });
+				await goto('/setup', { replace: true });
 				return;
 			}
 			checking = false;
@@ -168,7 +168,7 @@
 			const captcha = captchaProof ?? (await runCaptcha('register'));
 			if (!captcha) return;
 			await auth.register(username.trim(), password, invitationCode.trim(), captcha);
-			await goto('/gallery', { replaceState: true });
+			await goto('/files', { replace: true });
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : 'Registration failed.';
 			resetCaptcha();

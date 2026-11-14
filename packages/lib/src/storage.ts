@@ -1,15 +1,30 @@
-import { appendFile, mkdir, readdir, rename, stat, truncate, unlink, writeFile } from 'node:fs/promises';
+import {
+	appendFile,
+	chmod,
+	mkdir,
+	readdir,
+	rename,
+	stat,
+	truncate,
+	unlink,
+	writeFile,
+} from 'node:fs/promises';
 import { join } from 'node:path';
 import { config } from './env';
 
 const originalsDir = join(config.storagePath, 'originals');
 const thumbnailsDir = join(config.storagePath, 'thumbs');
+const retainedDir = join(config.storagePath, 'retained');
 const instanceFontsDir = join(config.storagePath, 'fonts');
 const uploadSessionsDir = join(config.storagePath, 'upload-sessions');
 
 export async function ensureStorage(): Promise<void> {
 	await mkdir(originalsDir, { recursive: true });
 	await mkdir(thumbnailsDir, { recursive: true });
+	await mkdir(retainedDir, { recursive: true, mode: 0o700 });
+	// The directory may pre-date the quota implementation; make sure it is not
+	// readable by other local users even when it already existed.
+	await chmod(retainedDir, 0o700).catch(() => undefined);
 	await mkdir(instanceFontsDir, { recursive: true });
 	await mkdir(uploadSessionsDir, { recursive: true });
 }
@@ -20,6 +35,14 @@ export function originalPath(shortId: string, extension: string): string {
 
 export function thumbnailPath(shortId: string): string {
 	return join(thumbnailsDir, `${shortId}.webp`);
+}
+
+/**
+ * Failed/quarantined source bytes live outside the public originals tree. There
+ * is deliberately no read route for this path; only the admin service reads it.
+ */
+export function retainedSourcePath(shortId: string): string {
+	return join(retainedDir, `${shortId}.source`);
 }
 
 export function uploadSessionPath(id: string): string {
@@ -65,11 +88,55 @@ export async function writeThumbnail(shortId: string, data: Uint8Array): Promise
 	await atomicWrite(thumbnailPath(shortId), data);
 }
 
-export async function removeUploadFiles(shortId: string, extension: string): Promise<void> {
+export async function writeRetainedSource(shortId: string, data: Uint8Array): Promise<void> {
+	const path = retainedSourcePath(shortId);
+	await atomicWrite(path, data);
+	await chmod(path, 0o600);
+}
+
+export async function readRetainedSource(shortId: string): Promise<Bun.BunFile | null> {
+	const file = Bun.file(retainedSourcePath(shortId));
+	return (await file.exists()) ? file : null;
+}
+
+export async function removeRetainedSource(shortId: string): Promise<void> {
+	await unlink(retainedSourcePath(shortId)).catch(() => undefined);
+}
+
+/** Removes only served derivatives, leaving a retained source in place. */
+export async function removePublishedFiles(shortId: string, extension: string): Promise<void> {
 	await Promise.allSettled([
 		unlink(originalPath(shortId, extension)),
 		unlink(thumbnailPath(shortId)),
 	]);
+}
+
+export async function removeOriginalFile(shortId: string, extension: string): Promise<void> {
+	await unlink(originalPath(shortId, extension)).catch(() => undefined);
+}
+
+export async function removeUploadFiles(shortId: string, extension: string): Promise<void> {
+	await removePublishedFiles(shortId, extension);
+	await removeRetainedSource(shortId);
+}
+
+/**
+ * Removes every stored representation and reports real storage errors. Missing
+ * files are success; this is used by the durable deletion queue after a crash or
+ * an interrupted removal.
+ */
+export async function removeUploadFilesStrict(shortId: string, extension: string): Promise<void> {
+	const results = await Promise.allSettled([
+		unlink(originalPath(shortId, extension)),
+		unlink(thumbnailPath(shortId)),
+		unlink(retainedSourcePath(shortId)),
+	]);
+	const failures = results.flatMap((result) => {
+		if (result.status === 'fulfilled') return [];
+		if ((result.reason as NodeJS.ErrnoException).code === 'ENOENT') return [];
+		return [result.reason];
+	});
+	if (failures.length > 0) throw failures[0];
 }
 
 export async function removeThumbnail(shortId: string): Promise<void> {
@@ -122,6 +189,10 @@ export function listOriginalFiles(): Promise<StoredFileInfo[]> {
 
 export function listThumbnailFiles(): Promise<StoredFileInfo[]> {
 	return listFiles(thumbnailsDir);
+}
+
+export function listRetainedFiles(): Promise<StoredFileInfo[]> {
+	return listFiles(retainedDir);
 }
 
 export function instanceFontPath(version: string): string {

@@ -2,14 +2,14 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { KeyRound } from '@lucide/svelte';
-	import { auth } from '$lib/auth.svelte';
-	import Button from '$lib/components/Button.svelte';
-	import { Button as UiButton } from '$lib/components/ui/button';
-	import Logo from '$lib/components/Logo.svelte';
-	import { Input } from '$lib/components/ui/input';
-	import { Label } from '$lib/components/ui/label';
-	import { toasts } from '$lib/toasts.svelte';
-	import { instance } from '$lib/instance.svelte';
+	import { auth } from '#lib/auth.svelte.ts';
+	import Button from '#lib/components/Button.svelte';
+	import { Button as UiButton } from '#lib/components/ui/button/index.ts';
+	import Logo from '#lib/components/Logo.svelte';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import { toasts } from '#lib/toasts.svelte.ts';
+	import { instance } from '#lib/instance.svelte.ts';
 
 	let checking = $state(true);
 	let saving = $state(false);
@@ -23,11 +23,11 @@
 		void (async () => {
 			const user = await auth.init();
 			if (!user) {
-				await goto('/login?next=%2Fchange-password', { replaceState: true });
+				await goto('/login?next=%2Fchange-password', { replace: true });
 				return;
 			}
 			if (!user.mustChangePassword) {
-				await goto('/gallery', { replaceState: true });
+				await goto('/files', { replace: true });
 				return;
 			}
 			checking = false;
@@ -52,9 +52,9 @@
 				'Password changed',
 				revoked > 0
 					? `${revoked} other ${revoked === 1 ? 'session was' : 'sessions were'} signed out.`
-					: 'Your account is ready.',
+					: 'You are still signed in on this device.',
 			);
-			await goto('/gallery', { replaceState: true });
+			await goto('/files', { replace: true });
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : 'Could not change your password.';
 		} finally {

@@ -13,6 +13,6 @@
 		"check": "tsc --noEmit"
 	},
 	"dependencies": {
-		"@sinclair/typebox": "^0.34.52"
+		"@sinclair/typebox": "catalog:"
 	}
 }

@@ -72,10 +72,9 @@ export class NotifyBridge {
 		const payload = JSON.stringify(envelope);
 		const size = Buffer.byteLength(payload, 'utf8');
 		if (size > NOTIFY_PAYLOAD_LIMIT) {
-			console.error(
-				`[kuva] realtime payload for ${envelope.event.type} is ${size} bytes; refusing to NOTIFY (limit ${NOTIFY_PAYLOAD_LIMIT}).`,
+			throw new Error(
+				`Realtime payload for ${envelope.event.type} is ${size} bytes; refusing to NOTIFY (limit ${NOTIFY_PAYLOAD_LIMIT}).`,
 			);
-			return;
 		}
 
 		this.notifier ??= postgres(this.options.databaseUrl, {

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { CloudUpload, Plus } from '@lucide/svelte';
-	import { gallery } from '$lib/realtime/gallery.svelte';
-	import { cn } from '$lib/utils';
+	import { gallery } from '#lib/realtime/gallery.svelte.ts';
+	import { cn } from '#lib/utils.ts';
 	import ProgressRing from './ProgressRing.svelte';
 
 	let {

@@ -1,4 +1,5 @@
-import { error, type Handle } from '@sveltejs/kit';
+import { error } from '@sveltejs/kit';
+import type { Handle } from '@sveltejs/kit/hooks';
 
 export const handle: Handle = async ({ event, resolve }) => {
 	const isSetupRequest =
@@ -13,9 +14,8 @@ export const handle: Handle = async ({ event, resolve }) => {
 		}).catch(() => null);
 
 		if (response?.ok) {
-			const status = (await response.json().catch(() => null)) as {
-				needsSetup?: boolean;
-			} | null;
+			const status = (await response.json().catch(() => null)) as { needsSetup?: boolean } | null;
+
 			if (status?.needsSetup === false) {
 				// The wizard creates the administrator before its instance-settings steps.
 				// Keep /setup available to that authenticated admin if the page is reloaded.

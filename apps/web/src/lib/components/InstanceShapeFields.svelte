@@ -4,11 +4,16 @@
 		INSTANCE_BORDER_RADIUS_MIN,
 		type InstanceSettingsDTO,
 	} from '@kuva/shared';
-	import { Badge } from '$lib/components/ui/badge';
-	import { Label } from '$lib/components/ui/label';
-	import { Select, SelectContent, SelectItem, SelectTrigger } from '$lib/components/ui/select';
-	import { Separator } from '$lib/components/ui/separator';
-	import { Slider } from '$lib/components/ui/slider';
+	import { Badge } from '#lib/components/ui/badge/index.ts';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import {
+		Select,
+		SelectContent,
+		SelectItem,
+		SelectTrigger,
+	} from '#lib/components/ui/select/index.ts';
+	import { Separator } from '#lib/components/ui/separator/index.ts';
+	import { Slider } from '#lib/components/ui/slider/index.ts';
 
 	let { settings }: { settings: InstanceSettingsDTO } = $props();
 
@@ -66,12 +71,14 @@
 			</SelectContent>
 		</Select>
 		<p class="text-overlay0 text-[9.5px] leading-4">
-			Squircle uses native CSS <code class="text-subtext0">corner-shape</code>. Chrome and Edge
-			139+ render it; other browsers keep rounded corners.
+			Squircle uses native CSS <code class="text-subtext0">corner-shape</code>. Chrome and Edge 139+
+			render it; other browsers keep rounded corners.
 		</p>
 	</div>
 
-	<div class="border-surface1/35 bg-crust/25 flex items-center gap-3 rounded-[var(--radius)] border p-3">
+	<div
+		class="border-surface1/35 bg-crust/25 flex items-center gap-3 rounded-[var(--radius)] border p-3"
+	>
 		<div
 			class="border-surface1/50 bg-surface0/40 grid size-12 shrink-0 place-items-center border"
 			style={sampleStyle}

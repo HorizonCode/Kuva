@@ -1,5 +1,5 @@
 import { DEFAULT_INSTANCE_SETTINGS, type InstanceSettingsDTO } from '@kuva/shared';
-import { internalApiBaseUrl } from '$lib/server/api';
+import { internalApiBaseUrl } from '#lib/server/api.ts';
 import type { LayoutServerLoad } from './$types';
 
 /** Public share pages need the real instance branding during SSR. */

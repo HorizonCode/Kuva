@@ -14,6 +14,6 @@
 	},
 	"dependencies": {
 		"@kuva/shared": "workspace:*",
-		"postgres": "^4.0.0"
+		"postgres": "catalog:"
 	}
 }

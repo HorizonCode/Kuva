@@ -7,6 +7,7 @@ import {
 	listInvitations,
 	pingInvitationStore,
 	publishQuota,
+	recordUploadDeletion,
 	revokeInvitation,
 } from '@kuva/lib';
 import { apiKeys, sessions, twoFactorRecoveryCodes, users } from '@kuva/lib';
@@ -24,8 +25,10 @@ import { authPlugin } from '../realtime/auth';
 import type { RealtimeHub } from '@kuva/realtime';
 import {
 	collectAdminSystemSnapshot,
+	getAdminActivityCounts,
 	getAdminUser,
 	listAdminActivity,
+	listAdminUploadEvents,
 	listAdminUsers,
 	publishUserUpdate,
 } from '../services/admin';
@@ -36,7 +39,18 @@ import {
 	inspectStorageHealth,
 	saveStorageSettings,
 } from '../services/storage-health';
-import { cleanupUploadsForDeletedUser, uploadsForUser } from '../services/uploads';
+import {
+	cleanupUploadsForDeletedUser,
+	deleteUploadForActor,
+	deleteUploadsForActor,
+	rescanUploadForAdmin,
+	retryRetainedUploadForAdmin,
+	restoreUploadForActor,
+	restoreUploadsForActor,
+	trashUploadForActor,
+	trashUploadsForActor,
+	uploadsForUser,
+} from '../services/uploads';
 import type { SmartHealthMonitor } from '../services/smart-health';
 
 export interface AdminRouteDeps {
@@ -44,6 +58,37 @@ export interface AdminRouteDeps {
 	stats: SystemStatsBroadcaster;
 	smart: SmartHealthMonitor;
 }
+
+const activityQuerySchema = t.Object({
+	limit: t.Optional(t.Number({ minimum: 1, maximum: 100 })),
+	offset: t.Optional(t.Number({ minimum: 0 })),
+	cursor: t.Optional(t.String({ maxLength: 512 })),
+	search: t.Optional(t.String({ maxLength: 120 })),
+	owner: t.Optional(t.String({ maxLength: 120 })),
+	from: t.Optional(t.String({ maxLength: 40 })),
+	to: t.Optional(t.String({ maxLength: 40 })),
+	tzOffset: t.Optional(t.Number({ minimum: -840, maximum: 840 })),
+	attention: t.Optional(t.Boolean()),
+	failureCode: t.Optional(t.String({ maxLength: 48 })),
+	deleted: t.Optional(t.Union([t.Literal('active'), t.Literal('trash'), t.Literal('all')])),
+	kind: t.Optional(
+		t.Union([t.Literal('image'), t.Literal('file'), t.Literal('text'), t.Literal('link')]),
+	),
+	status: t.Optional(
+		t.Union([
+			t.Literal('processing'),
+			t.Literal('ready'),
+			t.Literal('failed'),
+			t.Literal('quarantined'),
+		]),
+	),
+	scanStatus: t.Optional(
+		t.Union([t.Literal('unscanned'), t.Literal('clean'), t.Literal('infected')]),
+	),
+	source: t.Optional(
+		t.Union([t.Literal('web'), t.Literal('sharex'), t.Literal('xerahs'), t.Literal('api')]),
+	),
+});
 
 export function createAdminRoutes(deps: AdminRouteDeps) {
 	return new Elysia({ name: 'kuva-admin-routes' })
@@ -189,7 +234,12 @@ export function createAdminRoutes(deps: AdminRouteDeps) {
 					db.select().from(sessions).where(eq(sessions.userId, target.id)),
 					uploadsForUser(target.id),
 				]);
-				await db.delete(users).where(eq(users.id, target.id));
+				await db.transaction(async (tx) => {
+					// The owner is gone immediately after this transaction; replay only
+					// needs the admin event and must not retain the deleted account id.
+					await recordUploadDeletion(tx, userUploads, { owner: 'none' });
+					await tx.delete(users).where(eq(users.id, target.id));
+				});
 
 				for (const session of userSessions) {
 					await deps.hub.publishToUser(
@@ -295,25 +345,200 @@ export function createAdminRoutes(deps: AdminRouteDeps) {
 				listAdminActivity({
 					limit: query.limit,
 					offset: query.offset,
+					cursor: query.cursor,
 					search: query.search,
 					kind: query.kind,
+					status: query.status,
+					scanStatus: query.scanStatus,
+					source: query.source,
+					failureCode: query.failureCode,
+					owner: query.owner,
+					from: query.from,
+					to: query.to,
+					tzOffset: query.tzOffset,
+					attention: query.attention,
+					deleted: query.deleted,
 				}),
 			{
 				kuvaAdmin: true,
 				detail: { tags: ['Admin'], summary: 'List admin activity' },
-				query: t.Object({
-					limit: t.Optional(t.Number({ minimum: 1, maximum: 100 })),
-					offset: t.Optional(t.Number({ minimum: 0 })),
-					search: t.Optional(t.String({ maxLength: 120 })),
-					kind: t.Optional(
-						t.Union([
-							t.Literal('image'),
-							t.Literal('file'),
-							t.Literal('text'),
-							t.Literal('link'),
-						]),
-					),
+				query: activityQuerySchema,
+			},
+		)
+		.get(
+			'/api/admin/activity/counts',
+			async ({ query }) =>
+				getAdminActivityCounts({
+					search: query.search,
+					kind: query.kind,
+					status: query.status,
+					scanStatus: query.scanStatus,
+					source: query.source,
+					failureCode: query.failureCode,
+					owner: query.owner,
+					from: query.from,
+					to: query.to,
+					tzOffset: query.tzOffset,
+					attention: query.attention,
+					deleted: query.deleted,
 				}),
+			{
+				kuvaAdmin: true,
+				detail: { tags: ['Admin'], summary: 'Get admin activity counts' },
+				query: activityQuerySchema,
+			},
+		)
+		.get(
+			'/api/admin/activity/:id/events',
+			async ({ params }) => ({ events: await listAdminUploadEvents(params.id) }),
+			{
+				kuvaAdmin: true,
+				detail: { tags: ['Admin'], summary: 'List upload lifecycle events' },
+				params: t.Object({ id: t.String() }),
+			},
+		)
+		.post(
+			'/api/admin/activity/:id/trash',
+			async ({ params, user: actor }) => {
+				const upload = await trashUploadForActor(params.id, actor, deps);
+				await recordAudit({
+					actor,
+					action: 'admin.upload_trashed',
+					targetType: 'upload',
+					targetId: upload.id,
+					targetLabel: upload.name,
+				});
+				return { ok: true, id: upload.id };
+			},
+			{
+				kuvaAdmin: true,
+				detail: { tags: ['Admin'], summary: 'Move an upload to trash' },
+				params: t.Object({ id: t.String() }),
+			},
+		)
+		.post(
+			'/api/admin/activity/:id/restore',
+			async ({ params, user: actor }) => {
+				const upload = await restoreUploadForActor(params.id, actor, deps);
+				await recordAudit({
+					actor,
+					action: 'admin.upload_restored',
+					targetType: 'upload',
+					targetId: upload.id,
+					targetLabel: upload.name,
+				});
+				return { ok: true, id: upload.id };
+			},
+			{
+				kuvaAdmin: true,
+				detail: { tags: ['Admin'], summary: 'Restore an upload from trash' },
+				params: t.Object({ id: t.String() }),
+			},
+		)
+		.delete(
+			'/api/admin/activity/:id',
+			async ({ params, user: actor }) => {
+				const upload = await deleteUploadForActor(params.id, actor, deps);
+				await recordAudit({
+					actor,
+					action: 'admin.upload_deleted',
+					targetType: 'upload',
+					targetId: upload.id,
+					targetLabel: upload.name,
+				});
+				return { ok: true, id: upload.id };
+			},
+			{
+				kuvaAdmin: true,
+				detail: { tags: ['Admin'], summary: 'Permanently delete an upload' },
+				params: t.Object({ id: t.String() }),
+			},
+		)
+		.post(
+			'/api/admin/activity/:id/rescan',
+			async ({ params, user: actor }) => rescanUploadForAdmin(params.id, actor, deps),
+			{
+				kuvaAdmin: true,
+				detail: { tags: ['Admin'], summary: 'Re-run the virus scan for an upload' },
+				params: t.Object({ id: t.String() }),
+			},
+		)
+		.post(
+			'/api/admin/activity/:id/retry',
+			async ({ params, user: actor }) => retryRetainedUploadForAdmin(params.id, actor, deps),
+			{
+				kuvaAdmin: true,
+				detail: {
+					tags: ['Admin'],
+					summary: 'Rescan and reprocess a retained failed or quarantined upload',
+				},
+				params: t.Object({ id: t.String() }),
+			},
+		)
+		.post(
+			'/api/admin/activity/bulk/trash',
+			async ({ body, user: actor }) => {
+				const uploads = await trashUploadsForActor(body.ids, actor, deps);
+				for (const upload of uploads) {
+					await recordAudit({
+						actor,
+						action: 'admin.upload_trashed',
+						targetType: 'upload',
+						targetId: upload.id,
+						targetLabel: upload.name,
+						metadata: { bulk: true },
+					});
+				}
+				return { ok: true, ids: uploads.map((upload) => upload.id) };
+			},
+			{
+				kuvaAdmin: true,
+				detail: { tags: ['Admin'], summary: 'Move uploads to trash in bulk' },
+				body: t.Object({ ids: t.Array(t.String(), { minItems: 1, maxItems: 100 }) }),
+			},
+		)
+		.post(
+			'/api/admin/activity/bulk/restore',
+			async ({ body, user: actor }) => {
+				const uploads = await restoreUploadsForActor(body.ids, actor, deps);
+				for (const upload of uploads) {
+					await recordAudit({
+						actor,
+						action: 'admin.upload_restored',
+						targetType: 'upload',
+						targetId: upload.id,
+						targetLabel: upload.name,
+						metadata: { bulk: true },
+					});
+				}
+				return { ok: true, ids: uploads.map((upload) => upload.id) };
+			},
+			{
+				kuvaAdmin: true,
+				detail: { tags: ['Admin'], summary: 'Restore uploads from trash in bulk' },
+				body: t.Object({ ids: t.Array(t.String(), { minItems: 1, maxItems: 100 }) }),
+			},
+		)
+		.post(
+			'/api/admin/activity/bulk/delete',
+			async ({ body, user: actor }) => {
+				const uploads = await deleteUploadsForActor(body.ids, actor, deps);
+				for (const upload of uploads) {
+					await recordAudit({
+						actor,
+						action: 'admin.upload_deleted',
+						targetType: 'upload',
+						targetId: upload.id,
+						targetLabel: upload.name,
+						metadata: { bulk: true },
+					});
+				}
+				return { ok: true, ids: uploads.map((upload) => upload.id) };
+			},
+			{
+				kuvaAdmin: true,
+				detail: { tags: ['Admin'], summary: 'Permanently delete uploads in bulk' },
+				body: t.Object({ ids: t.Array(t.String(), { minItems: 1, maxItems: 100 }) }),
 			},
 		)
 		.get(
@@ -324,6 +549,7 @@ export function createAdminRoutes(deps: AdminRouteDeps) {
 					offset: query.offset,
 					search: query.search,
 					action: query.action as AuditAction | undefined,
+					targetId: query.targetId,
 				}),
 			{
 				kuvaAdmin: true,
@@ -333,6 +559,7 @@ export function createAdminRoutes(deps: AdminRouteDeps) {
 					offset: t.Optional(t.Number({ minimum: 0 })),
 					search: t.Optional(t.String({ maxLength: 120 })),
 					action: t.Optional(t.String({ maxLength: 64 })),
+					targetId: t.Optional(t.String({ maxLength: 128 })),
 				}),
 			},
 		)

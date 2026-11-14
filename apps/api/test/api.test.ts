@@ -1,4 +1,13 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	spyOn,
+	test,
+} from 'bun:test';
 import { rm } from 'node:fs/promises';
 import { createServer, type AddressInfo, type Socket } from 'node:net';
 import type {
@@ -10,17 +19,21 @@ import type {
 } from '@kuva/captcha';
 import { CAPTCHA_MIN_CHALLENGE_AGE_MS } from '@kuva/captcha';
 import { solveCaptchaChallenge, solveCaptchaWasm } from '@kuva/captcha/browser';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import sharp from 'sharp';
 import type {
+	AdminActivityCountsResponse,
 	AdminActivityResponse,
 	AdminSystemDTO,
 	AdminUserDTO,
 	ApiKeyCreateResponse,
 	AuthResponse,
+	FolderContentsResponse,
+	FolderDTO,
 	InstanceSettingsDTO,
 	InvitationCreateResponse,
 	InvitationListResponse,
+	PublicFolderDTO,
 	PublicShareDTO,
 	RealtimeEvent,
 	SessionDTO,
@@ -43,8 +56,16 @@ import {
 	instanceSettings,
 	readInstanceFont,
 	readOriginalFile,
+	readRetainedSource,
 	readThumbnailFile,
 	sweepExpiredUploads,
+	sweepRetainedUploadSources,
+	sweepStaleProcessingUploads,
+	sweepUploadDeletionTombstones,
+	sweepUploadFileDeletions,
+	uploadDeletionTombstones,
+	uploadEvents,
+	uploadFileDeletions,
 	uploads,
 	users,
 	writeInstanceFont,
@@ -346,6 +367,8 @@ beforeAll(async () => {
 beforeEach(async () => {
 	restoreTestBaseUrl();
 	await db.delete(instanceSettings);
+	await db.delete(uploadDeletionTombstones);
+	await db.delete(uploadFileDeletions);
 	await db.execute(sql`TRUNCATE TABLE users RESTART IDENTITY CASCADE`);
 	await clearInvitations();
 	await rm(config.storagePath, { recursive: true, force: true });
@@ -365,6 +388,7 @@ afterEach(() => {
 
 afterAll(async () => {
 	runtime.stats.stop();
+	runtime.reconciler.stop();
 	runtime.smart.stop();
 	await runtime.views.stop();
 	runtime.hub.stop();
@@ -405,6 +429,57 @@ describe('uploads', () => {
 		expect(raw.status).toBe(200);
 		expect(raw.headers.get('content-type')).toBe('image/png');
 	}, 15_000);
+
+	test('keeps a committed ready upload successful when completion publishing fails', async () => {
+		const user = await createUser('publish-failure');
+		const originalPublishToAdmins = runtime.hub.publishToAdmins.bind(runtime.hub);
+		const consoleError = spyOn(console, 'error').mockImplementation(() => {});
+		const publishToAdmins = spyOn(runtime.hub, 'publishToAdmins').mockImplementation(
+			async (event) => {
+				if (event.type === 'upload.processed') throw new Error('realtime unavailable');
+				return originalPublishToAdmins(event);
+			},
+		);
+
+		try {
+			const imageResponse = await upload(user.secret, {
+				buffer: await pngFixture(),
+				name: 'completion-publish.png',
+				type: 'image/png',
+			});
+			expect(imageResponse.status).toBe(201);
+			const imageBody = (await imageResponse.json()) as UploadResponse;
+			expect(imageBody.upload.status).toBe('ready');
+			const [imageRow] = await db
+				.select({ status: uploads.status })
+				.from(uploads)
+				.where(eq(uploads.id, imageBody.upload.id));
+			expect(imageRow?.status).toBe('ready');
+
+			const fileResponse = await upload(user.secret, {
+				buffer: new TextEncoder().encode('completion publish failure'),
+				name: 'completion-publish.txt',
+				type: 'text/plain',
+			});
+			expect(fileResponse.status).toBe(201);
+			const fileBody = (await fileResponse.json()) as UploadResponse;
+			expect(fileBody.upload.status).toBe('ready');
+			const [fileRow] = await db
+				.select({ status: uploads.status })
+				.from(uploads)
+				.where(eq(uploads.id, fileBody.upload.id));
+			expect(fileRow?.status).toBe('ready');
+
+			expect(
+				consoleError.mock.calls.some(([message]) =>
+					String(message).includes('failed to publish upload completion'),
+				),
+			).toBe(true);
+		} finally {
+			publishToAdmins.mockRestore();
+			consoleError.mockRestore();
+		}
+	}, 20_000);
 
 	test('accepts an SVG image, rasterises its thumbnail and serves it safely', async () => {
 		const user = await createUser('svg-uploader');
@@ -633,8 +708,9 @@ describe('virus scanning', () => {
 		config.clamavEnabled = true;
 		reply = 'stream: Eicar-Test-Signature FOUND\0';
 		const user = await createUser('scan-infected');
+		const source = await pngFixture();
 		const response = await upload(user.secret, {
-			buffer: await pngFixture(),
+			buffer: source,
 			name: 'infected.png',
 			type: 'image/png',
 		});
@@ -644,23 +720,220 @@ describe('virus scanning', () => {
 		const [row] = await db
 			.select()
 			.from(uploads)
-			.where(eq(uploads.originalName, 'infected.png'))
+			.where(and(eq(uploads.userId, user.id), eq(uploads.originalName, 'infected.png')))
 			.limit(1);
 		if (!row) throw new Error('Quarantined upload row was not created');
 		expect(row.status).toBe('quarantined');
 		expect(row.scanStatus).toBe('infected');
-		expect(Number(row.sizeBytes)).toBe(0);
+		expect(row.failureCode).toBe('virus_detected');
+		expect(Number(row.sizeBytes)).toBe(source.byteLength);
+		expect(row.retainedUntil).not.toBeNull();
+		expect(await readRetainedSource(row.shortId)).not.toBeNull();
 
 		const [storedUser] = await db
 			.select({ storageUsedBytes: users.storageUsedBytes })
 			.from(users)
 			.where(eq(users.id, user.id))
 			.limit(1);
-		expect(Number(storedUser?.storageUsedBytes)).toBe(0);
+		expect(Number(storedUser?.storageUsedBytes)).toBe(source.byteLength);
 
 		const share = await fetch(`${baseUrl}/api/shares/${row.shortId}`);
 		expect(share.status).toBe(404);
 	}, 15_000);
+
+	test('releases a quarantined source only after a clean scan', async () => {
+		config.clamavEnabled = true;
+		reply = 'stream: Eicar-Test-Signature FOUND\0';
+		const owner = await createUser('retry-owner');
+		const admin = await createUser('retry-admin', 'admin');
+		const response = await upload(owner.secret, {
+			buffer: await pngFixture(),
+			name: 'retry-quarantined.png',
+			type: 'image/png',
+		});
+		expect(response.status).toBe(422);
+
+		const [before] = await db
+			.select()
+			.from(uploads)
+			.where(and(eq(uploads.userId, owner.id), eq(uploads.originalName, 'retry-quarantined.png')))
+			.limit(1);
+		if (!before) throw new Error('Quarantined upload row was not created');
+		const cookie = await login('retry-admin', admin.password);
+
+		const stillInfected = await fetch(`${baseUrl}/api/admin/activity/${before.id}/retry`, {
+			method: 'POST',
+			headers: { cookie },
+		});
+		expect(stillInfected.status).toBe(200);
+		expect(((await stillInfected.json()) as { released: boolean }).released).toBe(false);
+		const [stillQuarantined] = await db
+			.select()
+			.from(uploads)
+			.where(eq(uploads.id, before.id))
+			.limit(1);
+		expect(stillQuarantined?.status).toBe('quarantined');
+		expect(stillQuarantined?.scanStatus).toBe('infected');
+		expect(await readRetainedSource(before.shortId)).not.toBeNull();
+		expect((await fetch(`${baseUrl}/api/shares/${before.shortId}`)).status).toBe(404);
+
+		reply = 'stream: OK\0';
+		const released = await fetch(`${baseUrl}/api/admin/activity/${before.id}/retry`, {
+			method: 'POST',
+			headers: { cookie },
+		});
+		expect(released.status).toBe(200);
+		expect(((await released.json()) as { released: boolean }).released).toBe(true);
+		const [ready] = await db.select().from(uploads).where(eq(uploads.id, before.id)).limit(1);
+		expect(ready?.status).toBe('ready');
+		expect(ready?.scanStatus).toBe('clean');
+		expect(ready?.retainedUntil).toBeNull();
+		expect(Number(ready?.sizeBytes)).toBeGreaterThan(0);
+		expect(await readRetainedSource(before.shortId)).toBeNull();
+		expect((await fetch(`${baseUrl}/api/shares/${before.shortId}`)).status).toBe(200);
+
+		const activity = (await (
+			await fetch(`${baseUrl}/api/admin/activity?status=ready&search=retry-quarantined`, {
+				headers: { cookie },
+			})
+		).json()) as AdminActivityResponse;
+		expect(activity.uploads[0]?.retainedUntil).toBeNull();
+
+		const events = (await (
+			await fetch(`${baseUrl}/api/admin/activity/${before.id}/events`, { headers: { cookie } })
+		).json()) as { events: Array<{ event: string }> };
+		expect(events.events.some((event) => event.event === 'retried')).toBe(true);
+		expect(events.events.some((event) => event.event === 'released')).toBe(true);
+	}, 25_000);
+
+	test('retains a source when image processing fails and does not release it on retry', async () => {
+		config.clamavEnabled = true;
+		reply = 'stream: OK\0';
+		const owner = await createUser('failed-retry-owner');
+		const admin = await createUser('failed-retry-admin', 'admin');
+		const source = new Uint8Array([
+			0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00,
+		]);
+		const response = await upload(owner.secret, {
+			buffer: source,
+			name: 'broken.png',
+			type: 'image/png',
+		});
+		expect(response.status).toBe(422);
+
+		const [row] = await db
+			.select()
+			.from(uploads)
+			.where(and(eq(uploads.userId, owner.id), eq(uploads.originalName, 'broken.png')))
+			.limit(1);
+		if (!row) throw new Error('Failed upload row was not created');
+		expect(row.status).toBe('failed');
+		expect(row.retainedUntil).not.toBeNull();
+		expect(Number(row.sizeBytes)).toBe(source.byteLength);
+		expect(await readRetainedSource(row.shortId)).not.toBeNull();
+
+		const cookie = await login('failed-retry-admin', admin.password);
+		const retried = await fetch(`${baseUrl}/api/admin/activity/${row.id}/retry`, {
+			method: 'POST',
+			headers: { cookie },
+		});
+		expect(retried.status).toBe(200);
+		const body = (await retried.json()) as { released: boolean; upload: UploadDTO };
+		expect(body.released).toBe(false);
+		expect(body.upload.status).toBe('failed');
+		expect(await readRetainedSource(row.shortId)).not.toBeNull();
+		expect((await fetch(`${baseUrl}/api/shares/${row.shortId}`)).status).toBe(404);
+	}, 25_000);
+
+	test('keeps a retained source charged to quota until its retention window expires', async () => {
+		config.clamavEnabled = true;
+		reply = 'stream: Eicar-Test-Signature FOUND\0';
+		const user = await createUser('retention-expiry');
+		const source = await pngFixture();
+		const response = await upload(user.secret, {
+			buffer: source,
+			name: 'retention-expiry.png',
+			type: 'image/png',
+		});
+		expect(response.status).toBe(422);
+		const [row] = await db
+			.select()
+			.from(uploads)
+			.where(and(eq(uploads.userId, user.id), eq(uploads.originalName, 'retention-expiry.png')))
+			.limit(1);
+		if (!row) throw new Error('Quarantined upload row was not created');
+		expect(row.retainedUntil).not.toBeNull();
+
+		await db
+			.update(uploads)
+			.set({ retainedUntil: new Date(Date.now() - 1_000) })
+			.where(eq(uploads.id, row.id));
+		const swept = await sweepRetainedUploadSources({ hub: runtime.hub });
+		expect(swept.cleaned).toBe(1);
+		expect(swept.bytesFreed).toBe(source.byteLength);
+		expect(await readRetainedSource(row.shortId)).toBeNull();
+
+		const [expired] = await db.select().from(uploads).where(eq(uploads.id, row.id)).limit(1);
+		expect(expired?.status).toBe('quarantined');
+		expect(Number(expired?.sizeBytes)).toBe(0);
+		expect(expired?.retainedUntil).toBeNull();
+		const [storedUser] = await db
+			.select({ storageUsedBytes: users.storageUsedBytes })
+			.from(users)
+			.where(eq(users.id, user.id))
+			.limit(1);
+		expect(Number(storedUser?.storageUsedBytes)).toBe(0);
+	}, 20_000);
+
+	test('lets an admin rescan a ready upload and quarantines it when infected', async () => {
+		config.clamavEnabled = true;
+		reply = 'stream: OK\0';
+		const owner = await createUser('rescan-owner');
+		const admin = await createUser('rescan-admin', 'admin');
+		const response = await upload(owner.secret, {
+			buffer: await pngFixture(),
+			name: 'rescan.png',
+			type: 'image/png',
+		});
+		expect(response.status).toBe(201);
+		const body = (await response.json()) as UploadResponse;
+		const cookie = await login('rescan-admin', admin.password);
+
+		const clean = await fetch(`${baseUrl}/api/admin/activity/${body.upload.id}/rescan`, {
+			method: 'POST',
+			headers: { cookie },
+		});
+		expect(clean.status).toBe(200);
+		const cleanBody = (await clean.json()) as { quarantined: boolean };
+		expect(cleanBody.quarantined).toBe(false);
+
+		reply = 'stream: Eicar-Test-Signature FOUND\0';
+		const infected = await fetch(`${baseUrl}/api/admin/activity/${body.upload.id}/rescan`, {
+			method: 'POST',
+			headers: { cookie },
+		});
+		expect(infected.status).toBe(200);
+		const infectedBody = (await infected.json()) as { quarantined: boolean };
+		expect(infectedBody.quarantined).toBe(true);
+
+		const [row] = await db.select().from(uploads).where(eq(uploads.id, body.upload.id)).limit(1);
+		expect(row?.status).toBe('quarantined');
+		expect(row?.scanStatus).toBe('infected');
+		expect(row?.failureCode).toBe('virus_detected');
+		expect(Number(row?.sizeBytes)).toBeGreaterThan(0);
+		expect(row?.retainedUntil).not.toBeNull();
+		expect(await readRetainedSource(body.upload.shortId)).not.toBeNull();
+
+		const events = (await (
+			await fetch(`${baseUrl}/api/admin/activity/${body.upload.id}/events`, { headers: { cookie } })
+		).json()) as { events: Array<{ event: string; actorUsername: string | null }> };
+		expect(events.events.some((event) => event.event === 'rescanned')).toBe(true);
+		expect(
+			events.events.some(
+				(event) => event.event === 'quarantined' && event.actorUsername === 'rescan-admin',
+			),
+		).toBe(true);
+	}, 20_000);
 });
 
 describe('account security', () => {
@@ -1124,6 +1397,13 @@ describe('sharex destinations', () => {
 	test('generates a working .sxcu config for every destination type', async () => {
 		const user = await createUser('sharexfan');
 		const cookie = await login('sharexfan', user.password);
+		const folderResponse = await fetch(`${baseUrl}/api/folders`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json', cookie },
+			body: JSON.stringify({ name: 'Desktop uploads' }),
+		});
+		expect(folderResponse.status).toBe(200);
+		const folder = (await folderResponse.json()) as FolderDTO;
 		const expected: Record<string, string> = {
 			image: 'ImageUploader',
 			file: 'FileUploader',
@@ -1137,7 +1417,7 @@ describe('sharex destinations', () => {
 			const response = await fetch(`${baseUrl}/api/sharex`, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json', cookie },
-				body: JSON.stringify({ type }),
+				body: JSON.stringify({ type, folderId: folder.id }),
 			});
 			expect(response.status).toBe(201);
 			const body = (await response.json()) as SharexResponse;
@@ -1145,6 +1425,7 @@ describe('sharex destinations', () => {
 			expect(body.config.DestinationType).toBe(destination);
 			expect(body.config.Headers['X-API-Key']).toBeTruthy();
 			expect(body.config.Headers['X-Kuva-Source']).toBe('sharex');
+			expect(body.config.Headers['X-Kuva-Folder-Id']).toBe(folder.id);
 			expect(body.config.DeletionURL).toBe('{json:deletionUrl}');
 			if (type === 'image' || type === 'file') {
 				expect(body.config.Body).toBe('MultipartFormData');
@@ -1161,10 +1442,17 @@ describe('sharex destinations', () => {
 	test('generates a working XerahS config and records XerahS uploads', async () => {
 		const user = await createUser('xerahsfan');
 		const cookie = await login('xerahsfan', user.password);
+		const folderResponse = await fetch(`${baseUrl}/api/folders`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json', cookie },
+			body: JSON.stringify({ name: 'XerahS uploads' }),
+		});
+		expect(folderResponse.status).toBe(200);
+		const folder = (await folderResponse.json()) as FolderDTO;
 		const response = await fetch(`${baseUrl}/api/xerahs`, {
 			method: 'POST',
 			headers: { 'content-type': 'application/json', cookie },
-			body: JSON.stringify({ type: 'image' }),
+			body: JSON.stringify({ type: 'image', folderId: folder.id }),
 		});
 		expect(response.status).toBe(201);
 		const config = (await response.json()) as SharexResponse;
@@ -1172,6 +1460,7 @@ describe('sharex destinations', () => {
 		expect(config.config.Name).toContain('XerahS');
 		expect(config.config.DestinationType).toBe('ImageUploader');
 		expect(config.config.Headers['X-Kuva-Source']).toBe('xerahs');
+		expect(config.config.Headers['X-Kuva-Folder-Id']).toBe(folder.id);
 		expect(config.config.URL).toBe('{json:url}');
 
 		const form = new FormData();
@@ -1183,14 +1472,12 @@ describe('sharex destinations', () => {
 		);
 		const uploadResponse = await fetch(`${baseUrl}/api/upload`, {
 			method: 'POST',
-			headers: {
-				'X-API-Key': config.config.Headers['X-API-Key'] ?? '',
-				'X-Kuva-Source': 'xerahs',
-			},
+			headers: config.config.Headers,
 			body: form,
 		});
 		expect(uploadResponse.status).toBe(201);
 		const uploaded = (await uploadResponse.json()) as UploadResponse;
+		expect(uploaded.upload.folderId).toBe(folder.id);
 		expect(uploaded.upload.source).toBe('xerahs');
 	}, 20_000);
 });
@@ -1557,6 +1844,29 @@ describe('share management', () => {
 			const row = library.uploads.find((item) => item.id === body.upload.id);
 			expect(row?.views).toBe(1);
 		}
+	}, 20_000);
+
+	test('does not count owner gallery previews as views', async () => {
+		const user = await createUser('ownerview');
+		const created = await uploadFile(user.secret, 'owner-preview.txt', 'owner preview');
+		expect(created.status).toBe(201);
+		const body = (await created.json()) as UploadResponse;
+		const cookie = await login('ownerview', user.password);
+
+		const preview = await fetch(`${baseUrl}/api/shares/${body.upload.shortId}?preview=1`, {
+			headers: { cookie },
+		});
+		expect(preview.status).toBe(200);
+		expect(((await preview.json()) as PublicShareDTO).views).toBe(0);
+
+		await runtime.views.flush();
+		const list = await fetch(`${baseUrl}/api/uploads`, {
+			headers: { 'X-API-Key': user.secret },
+		});
+		expect(list.status).toBe(200);
+		const library = (await list.json()) as UploadListResponse;
+		const row = library.uploads.find((item) => item.id === body.upload.id);
+		expect(row?.views).toBe(0);
 	}, 20_000);
 
 	test('enforces a lifetime download limit until it is raised or cleared', async () => {
@@ -2322,13 +2632,66 @@ describe('admin activity and system', () => {
 		expect(activityResponse.status).toBe(200);
 		const activity = (await activityResponse.json()) as AdminActivityResponse;
 		expect(activity.total).toBe(1);
+		expect(activity.activeTotal).toBe(1);
 		expect(activity.uploads).toHaveLength(1);
 		expect(activity.uploads[0]).toMatchObject({
 			username: 'dashboardmember',
 			kind: 'image',
 			name: 'dashboard.png',
 			source: 'sharex',
+			scanStatus: 'unscanned',
 		});
+		expect(activity.statusCounts).toHaveLength(4);
+		expect(activity.statusCounts.find((row) => row.status === 'ready')?.count).toBe(1);
+		expect(activity.attentionCount).toBe(1);
+		expect(activity.nextCursor).toBeNull();
+		expect(activity.uploads[0]?.failureCode).toBeNull();
+
+		const countsResponse = await fetch(
+			`${baseUrl}/api/admin/activity/counts?status=ready&source=sharex&owner=dashboardmember`,
+			{ headers: { cookie } },
+		);
+		expect(countsResponse.status).toBe(200);
+		const counts = (await countsResponse.json()) as AdminActivityCountsResponse;
+		expect(counts.total).toBe(1);
+		expect(counts.activeTotal).toBe(1);
+		expect(counts.statusCounts.find((row) => row.status === 'ready')?.count).toBe(1);
+		expect(counts.attentionCount).toBe(1);
+
+		const eventsResponse = await fetch(
+			`${baseUrl}/api/admin/activity/${activity.uploads[0]!.id}/events`,
+			{ headers: { cookie } },
+		);
+		expect(eventsResponse.status).toBe(200);
+		const events = (await eventsResponse.json()) as {
+			events: Array<{ event: string; status: string }>;
+		};
+		expect(events.events.some((event) => event.event === 'created')).toBe(true);
+		expect(events.events.some((event) => event.event === 'ready')).toBe(true);
+
+		const filteredResponse = await fetch(
+			`${baseUrl}/api/admin/activity?status=ready&source=sharex&owner=dashboardmember&scanStatus=unscanned&deleted=all`,
+			{ headers: { cookie } },
+		);
+		expect(filteredResponse.status).toBe(200);
+		const filteredActivity = (await filteredResponse.json()) as AdminActivityResponse;
+		expect(filteredActivity.total).toBe(1);
+		expect(filteredActivity.activeTotal).toBe(1);
+		expect(filteredActivity.uploads[0]?.folderName).toBeNull();
+		expect(filteredActivity.uploads[0]?.updatedAt).toEqual(expect.any(String));
+
+		const attentionResponse = await fetch(`${baseUrl}/api/admin/activity?attention=true`, {
+			headers: { cookie },
+		});
+		const attentionActivity = (await attentionResponse.json()) as AdminActivityResponse;
+		expect(attentionActivity.total).toBe(1);
+
+		const quarantinedResponse = await fetch(`${baseUrl}/api/admin/activity?status=quarantined`, {
+			headers: { cookie },
+		});
+		const quarantinedActivity = (await quarantinedResponse.json()) as AdminActivityResponse;
+		expect(quarantinedActivity.total).toBe(0);
+		expect(quarantinedActivity.activeTotal).toBe(1);
 
 		expect(systemResponse.status).toBe(200);
 		const system = (await systemResponse.json()) as AdminSystemDTO;
@@ -2342,10 +2705,670 @@ describe('admin activity and system', () => {
 		expect(system.totalViews).toBe(0);
 		expect(system.protectedUploads).toBe(0);
 		expect(system.expiringUploads).toBe(0);
+		expect(system.activeUploads).toBe(1);
+		expect(system.trashedUploads).toBe(0);
+		expect(system.attentionCount).toBe(1);
+		expect(system.processingHealth.processing).toBe(0);
+		expect(system.processingHealth.staleProcessing).toBe(0);
 		expect(system.databaseLatencyMs).toBeGreaterThanOrEqual(0);
 		expect(system.uptimeSeconds).toBeGreaterThan(0);
 		expect(denied.status).toBe(401);
+
+		const secondUploadResponse = await upload(member.secret, {
+			buffer: await pngFixture(),
+			name: 'dashboard-two.png',
+			type: 'image/png',
+		});
+		expect(secondUploadResponse.status).toBe(201);
+		const secondUpload = (await secondUploadResponse.json()) as UploadResponse;
+
+		const firstPageResponse = await fetch(`${baseUrl}/api/admin/activity?limit=1`, {
+			headers: { cookie },
+		});
+		const firstPage = (await firstPageResponse.json()) as AdminActivityResponse;
+		expect(firstPage.total).toBe(2);
+		expect(firstPage.activeTotal).toBe(2);
+		expect(firstPage.uploads).toHaveLength(1);
+		expect(firstPage.nextCursor).toEqual(expect.any(String));
+		const secondPageResponse = await fetch(
+			`${baseUrl}/api/admin/activity?limit=1&cursor=${encodeURIComponent(firstPage.nextCursor!)}`,
+			{ headers: { cookie } },
+		);
+		const secondPage = (await secondPageResponse.json()) as AdminActivityResponse;
+		expect(secondPage.total).toBe(2);
+		expect(secondPage.uploads).toHaveLength(1);
+		expect(secondPage.nextCursor).toBeNull();
+		expect(secondPage.uploads[0]?.id).not.toBe(firstPage.uploads[0]?.id);
+
+		const uploadId = activity.uploads[0]!.id;
+		const trashed = await fetch(`${baseUrl}/api/admin/activity/${uploadId}/trash`, {
+			method: 'POST',
+			headers: { cookie },
+		});
+		expect(trashed.status).toBe(200);
+		const trashView = (await (
+			await fetch(`${baseUrl}/api/admin/activity?deleted=trash`, { headers: { cookie } })
+		).json()) as AdminActivityResponse;
+		expect(trashView.total).toBe(1);
+		expect(trashView.activeTotal).toBe(1);
+		expect(trashView.uploads[0]?.deletedAt).toEqual(expect.any(String));
+
+		const uploadAudit = (await (
+			await fetch(`${baseUrl}/api/admin/audit?targetId=${uploadId}`, { headers: { cookie } })
+		).json()) as { events: Array<{ action: string }> };
+		expect(uploadAudit.events.some((event) => event.action === 'admin.upload_trashed')).toBe(true);
+
+		const restored = await fetch(`${baseUrl}/api/admin/activity/${uploadId}/restore`, {
+			method: 'POST',
+			headers: { cookie },
+		});
+		expect(restored.status).toBe(200);
+		const restoredEvents = (await (
+			await fetch(`${baseUrl}/api/admin/activity/${uploadId}/events`, { headers: { cookie } })
+		).json()) as { events: Array<{ event: string }> };
+		expect(restoredEvents.events.some((event) => event.event === 'trashed')).toBe(true);
+		expect(restoredEvents.events.some((event) => event.event === 'restored')).toBe(true);
+		const deleted = await fetch(`${baseUrl}/api/admin/activity/${uploadId}`, {
+			method: 'DELETE',
+			headers: { cookie },
+		});
+		expect(deleted.status).toBe(200);
+		const secondDeleted = await fetch(`${baseUrl}/api/admin/activity/${secondUpload.upload.id}`, {
+			method: 'DELETE',
+			headers: { cookie },
+		});
+		expect(secondDeleted.status).toBe(200);
+		const afterDelete = (await (
+			await fetch(`${baseUrl}/api/admin/activity`, { headers: { cookie } })
+		).json()) as AdminActivityResponse;
+		expect(afterDelete.total).toBe(0);
+		expect(afterDelete.activeTotal).toBe(0);
 	}, 30_000);
+
+	test('supports bulk trash, restore, delete and filtered counts', async () => {
+		const admin = await createUser('bulkadmin', 'admin');
+		const member = await createUser('bulkmember');
+		const cookie = await login('bulkadmin', admin.password);
+		const uploadsToCreate = await Promise.all([
+			upload(member.secret, {
+				buffer: await pngFixture(),
+				name: 'bulk-one.png',
+				type: 'image/png',
+			}),
+			upload(member.secret, {
+				buffer: await pngFixture(),
+				name: 'bulk-two.png',
+				type: 'image/png',
+			}),
+		]);
+		const ids = await Promise.all(
+			uploadsToCreate.map(async (response) => {
+				expect(response.status).toBe(201);
+				return ((await response.json()) as UploadResponse).upload.id;
+			}),
+		);
+
+		const trashed = await fetch(`${baseUrl}/api/admin/activity/bulk/trash`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json', cookie },
+			body: JSON.stringify({ ids }),
+		});
+		expect(trashed.status).toBe(200);
+		const trashCounts = (await (
+			await fetch(`${baseUrl}/api/admin/activity/counts?deleted=trash&status=ready`, {
+				headers: { cookie },
+			})
+		).json()) as AdminActivityCountsResponse;
+		expect(trashCounts.total).toBe(2);
+		expect(trashCounts.activeTotal).toBe(0);
+
+		const restored = await fetch(`${baseUrl}/api/admin/activity/bulk/restore`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json', cookie },
+			body: JSON.stringify({ ids }),
+		});
+		expect(restored.status).toBe(200);
+		const activeCounts = (await (
+			await fetch(`${baseUrl}/api/admin/activity/counts?status=ready`, { headers: { cookie } })
+		).json()) as AdminActivityCountsResponse;
+		expect(activeCounts.total).toBe(2);
+		expect(activeCounts.activeTotal).toBe(2);
+
+		const deleted = await fetch(`${baseUrl}/api/admin/activity/bulk/delete`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json', cookie },
+			body: JSON.stringify({ ids }),
+		});
+		expect(deleted.status).toBe(200);
+		const afterDelete = (await (
+			await fetch(`${baseUrl}/api/admin/activity/counts`, { headers: { cookie } })
+		).json()) as AdminActivityCountsResponse;
+		expect(afterDelete.total).toBe(0);
+		expect(afterDelete.activeTotal).toBe(0);
+	}, 30_000);
+});
+
+describe('upload reconciliation', () => {
+	test('repairs storage counts and replays recent upload state', async () => {
+		const user = await createUser('reconcile-counts');
+		const response = await upload(user.secret, {
+			buffer: await pngFixture(),
+			name: 'reconcile-counts.png',
+			type: 'image/png',
+		});
+		expect(response.status).toBe(201);
+		const body = (await response.json()) as UploadResponse;
+
+		await db.update(users).set({ storageUsedBytes: 999_999 }).where(eq(users.id, user.id));
+
+		const delivered: RealtimeEvent[] = [];
+		const originalPublishToUser = runtime.hub.publishToUser.bind(runtime.hub);
+		const publishSpy = spyOn(runtime.hub, 'publishToUser').mockImplementation(
+			async (userId, event) => {
+				if (userId === user.id) delivered.push(event);
+				return originalPublishToUser(userId, event);
+			},
+		);
+
+		try {
+			const result = await runtime.reconciler.runOnce();
+			expect(result.storageCountsRepaired).toBe(1);
+			expect(result.uploadsReplayed).toBeGreaterThanOrEqual(1);
+
+			const [freshUser] = await db
+				.select({ storageUsedBytes: users.storageUsedBytes })
+				.from(users)
+				.where(eq(users.id, user.id));
+			expect(Number(freshUser?.storageUsedBytes)).toBe(body.upload.sizeBytes);
+			expect(
+				delivered.some(
+					(event) => event.type === 'upload.updated' && event.payload.upload.id === body.upload.id,
+				),
+			).toBe(true);
+			expect(
+				delivered.some(
+					(event) => event.type === 'quota.updated' && event.payload.quota.usedBytes === 999_999,
+				),
+			).toBe(false);
+			expect(
+				delivered.some(
+					(event) =>
+						event.type === 'quota.updated' &&
+						event.payload.quota.usedBytes === body.upload.sizeBytes,
+				),
+			).toBe(true);
+
+			const second = await runtime.reconciler.runOnce();
+			expect(second.storageCountsRepaired).toBe(0);
+			const [stillCorrect] = await db
+				.select({ storageUsedBytes: users.storageUsedBytes })
+				.from(users)
+				.where(eq(users.id, user.id));
+			expect(Number(stillCorrect?.storageUsedBytes)).toBe(body.upload.sizeBytes);
+		} finally {
+			publishSpy.mockRestore();
+		}
+	}, 20_000);
+
+	test('repairs lifecycle history once and retries a failed replay', async () => {
+		const user = await createUser('reconcile-lifecycle');
+		const response = await upload(user.secret, {
+			buffer: await pngFixture(),
+			name: 'reconcile-lifecycle.png',
+			type: 'image/png',
+		});
+		expect(response.status).toBe(201);
+		const body = (await response.json()) as UploadResponse;
+		await db.delete(uploadEvents).where(eq(uploadEvents.uploadId, body.upload.id));
+
+		let failDelivery = true;
+		const delivered: RealtimeEvent[] = [];
+		const originalPublishToUser = runtime.hub.publishToUser.bind(runtime.hub);
+		const publishSpy = spyOn(runtime.hub, 'publishToUser').mockImplementation(
+			async (userId, event) => {
+				if (failDelivery) throw new Error('realtime offline');
+				if (userId === user.id) delivered.push(event);
+				return originalPublishToUser(userId, event);
+			},
+		);
+		const consoleError = spyOn(console, 'error').mockImplementation(() => {});
+
+		try {
+			const first = await runtime.reconciler.runOnce();
+			expect(first.lifecycleEventsRepaired).toBe(1);
+			const afterFirst = await db
+				.select({ event: uploadEvents.event })
+				.from(uploadEvents)
+				.where(eq(uploadEvents.uploadId, body.upload.id));
+			expect(afterFirst.filter((event) => event.event === 'reconciled')).toHaveLength(1);
+			expect(
+				delivered.some(
+					(event) => event.type === 'upload.updated' && event.payload.upload.id === body.upload.id,
+				),
+			).toBe(false);
+
+			failDelivery = false;
+			const second = await runtime.reconciler.runOnce();
+			expect(second.lifecycleEventsRepaired).toBe(0);
+			const afterSecond = await db
+				.select({ event: uploadEvents.event })
+				.from(uploadEvents)
+				.where(eq(uploadEvents.uploadId, body.upload.id));
+			expect(afterSecond.filter((event) => event.event === 'reconciled')).toHaveLength(1);
+			expect(
+				delivered.some(
+					(event) => event.type === 'upload.updated' && event.payload.upload.id === body.upload.id,
+				),
+			).toBe(true);
+		} finally {
+			publishSpy.mockRestore();
+			consoleError.mockRestore();
+		}
+	}, 20_000);
+
+	test('leaves stale processing uploads for the cleanup worker', async () => {
+		const user = await createUser('reconcile-stale');
+		const response = await upload(user.secret, {
+			buffer: await pngFixture(),
+			name: 'reconcile-stale.png',
+			type: 'image/png',
+		});
+		expect(response.status).toBe(201);
+		const body = (await response.json()) as UploadResponse;
+		await db
+			.update(uploads)
+			.set({ status: 'processing', updatedAt: new Date(Date.now() - 31 * 60_000) })
+			.where(eq(uploads.id, body.upload.id));
+
+		await runtime.reconciler.runOnce();
+		const [stillProcessing] = await db.select().from(uploads).where(eq(uploads.id, body.upload.id));
+		expect(stillProcessing?.status).toBe('processing');
+
+		const result = await sweepStaleProcessingUploads(
+			{ hub: runtime.hub },
+			{ batchSize: 100, staleAfterMs: 30 * 60_000 },
+		);
+		expect(result.failed).toBe(1);
+
+		const [failedRow] = await db.select().from(uploads).where(eq(uploads.id, body.upload.id));
+		expect(failedRow?.status).toBe('failed');
+		expect(failedRow?.failureCode).toBe('processing_timeout');
+		expect(Number(failedRow?.sizeBytes)).toBe(0);
+		const [refunded] = await db
+			.select({ storageUsedBytes: users.storageUsedBytes })
+			.from(users)
+			.where(eq(users.id, user.id));
+		expect(Number(refunded?.storageUsedBytes)).toBe(0);
+		const events = await db
+			.select({ event: uploadEvents.event, status: uploadEvents.status })
+			.from(uploadEvents)
+			.where(eq(uploadEvents.uploadId, body.upload.id));
+		expect(events.some((event) => event.event === 'failed' && event.status === 'failed')).toBe(
+			true,
+		);
+	}, 20_000);
+});
+
+describe('deletion tombstones', () => {
+	test('replays a missed permanent-delete event and tolerates duplicate delivery', async () => {
+		const user = await createUser('tombstone-replay');
+		const uploaded = await upload(user.secret, {
+			buffer: await pngFixture(),
+			name: 'tombstone-replay.png',
+			type: 'image/png',
+		});
+		expect(uploaded.status).toBe(201);
+		const body = (await uploaded.json()) as UploadResponse;
+		const headers = { 'X-API-Key': user.secret };
+
+		const trashed = await fetch(`${baseUrl}/api/uploads/${body.upload.id}`, {
+			method: 'DELETE',
+			headers,
+		});
+		expect(trashed.status).toBe(200);
+
+		let allowDeletes = false;
+		const delivered: RealtimeEvent[] = [];
+		const originalPublishToUser = runtime.hub.publishToUser.bind(runtime.hub);
+		const publishSpy = spyOn(runtime.hub, 'publishToUser').mockImplementation(
+			async (userId, event) => {
+				if (event.type === 'upload.deleted' && userId === user.id) {
+					if (!allowDeletes) throw new Error('realtime offline');
+					delivered.push(event);
+				}
+				return originalPublishToUser(userId, event);
+			},
+		);
+		const consoleError = spyOn(console, 'error').mockImplementation(() => {});
+
+		try {
+			const purged = await fetch(`${baseUrl}/api/uploads/${body.upload.id}/permanent`, {
+				method: 'DELETE',
+				headers,
+			});
+			expect(purged.status).toBe(200);
+			expect(delivered).toHaveLength(0);
+
+			const [tombstone] = await db
+				.select()
+				.from(uploadDeletionTombstones)
+				.where(eq(uploadDeletionTombstones.uploadId, body.upload.id));
+			expect(tombstone?.shortId).toBe(body.upload.shortId);
+			expect(tombstone?.ownerUserId).toBe(user.id);
+			expect(tombstone?.replayedAt).toBeNull();
+			expect(tombstone?.expiresAt.getTime()).toBeGreaterThan(Date.now());
+
+			allowDeletes = true;
+			const first = await runtime.reconciler.runOnce();
+			expect(first.deletionEventsReplayed).toBe(1);
+			expect(delivered).toHaveLength(1);
+			const [replayed] = await db
+				.select({ replayedAt: uploadDeletionTombstones.replayedAt })
+				.from(uploadDeletionTombstones)
+				.where(eq(uploadDeletionTombstones.uploadId, body.upload.id));
+			expect(replayed?.replayedAt).not.toBeNull();
+
+			const second = await runtime.reconciler.runOnce();
+			expect(second.deletionEventsReplayed).toBe(0);
+			expect(delivered).toHaveLength(1);
+
+			// Simulate a crash after publishing but before the replayed marker was
+			// committed. The duplicate event carries the same payload; clients remove
+			// by upload id, so applying it twice is a no-op.
+			await db
+				.update(uploadDeletionTombstones)
+				.set({ replayedAt: null })
+				.where(eq(uploadDeletionTombstones.uploadId, body.upload.id));
+			const duplicate = await runtime.reconciler.runOnce();
+			expect(duplicate.deletionEventsReplayed).toBe(1);
+			expect(delivered).toHaveLength(2);
+			expect(delivered[1]?.payload).toEqual(delivered[0]?.payload);
+		} finally {
+			publishSpy.mockRestore();
+			consoleError.mockRestore();
+		}
+	}, 30_000);
+
+	test('does not replay a tombstone leased by another API replica', async () => {
+		const user = await createUser('tombstone-lease');
+		const uploaded = await upload(user.secret, {
+			buffer: await pngFixture(),
+			name: 'tombstone-lease.png',
+			type: 'image/png',
+		});
+		expect(uploaded.status).toBe(201);
+		const body = (await uploaded.json()) as UploadResponse;
+		const headers = { 'X-API-Key': user.secret };
+		expect(
+			(
+				await fetch(`${baseUrl}/api/uploads/${body.upload.id}`, {
+					method: 'DELETE',
+					headers,
+				})
+			).status,
+		).toBe(200);
+		expect(
+			(
+				await fetch(`${baseUrl}/api/uploads/${body.upload.id}/permanent`, {
+					method: 'DELETE',
+					headers,
+				})
+			).status,
+		).toBe(200);
+
+		const delivered: RealtimeEvent[] = [];
+		const originalPublishToUser = runtime.hub.publishToUser.bind(runtime.hub);
+		const publishSpy = spyOn(runtime.hub, 'publishToUser').mockImplementation(
+			async (userId, event) => {
+				if (event.type === 'upload.deleted' && userId === user.id) delivered.push(event);
+				return originalPublishToUser(userId, event);
+			},
+		);
+		try {
+			await db
+				.update(uploadDeletionTombstones)
+				.set({
+					claimedUntil: new Date(Date.now() + 60_000),
+					claimId: 'other-replica',
+				})
+				.where(eq(uploadDeletionTombstones.uploadId, body.upload.id));
+			const blocked = await runtime.reconciler.runOnce();
+			expect(blocked.deletionEventsReplayed).toBe(0);
+			expect(delivered).toHaveLength(0);
+
+			await db
+				.update(uploadDeletionTombstones)
+				.set({ claimedUntil: new Date(Date.now() - 1_000) })
+				.where(eq(uploadDeletionTombstones.uploadId, body.upload.id));
+			const replayed = await runtime.reconciler.runOnce();
+			expect(replayed.deletionEventsReplayed).toBe(1);
+			expect(delivered).toHaveLength(1);
+		} finally {
+			publishSpy.mockRestore();
+		}
+	}, 30_000);
+
+	test('does not acknowledge a tombstone when cross-instance fanout fails', async () => {
+		const user = await createUser('tombstone-fanout');
+		const uploaded = await upload(user.secret, {
+			buffer: await pngFixture(),
+			name: 'tombstone-fanout.png',
+			type: 'image/png',
+		});
+		expect(uploaded.status).toBe(201);
+		const body = (await uploaded.json()) as UploadResponse;
+		const headers = { 'X-API-Key': user.secret };
+		expect(
+			(
+				await fetch(`${baseUrl}/api/uploads/${body.upload.id}`, {
+					method: 'DELETE',
+					headers,
+				})
+			).status,
+		).toBe(200);
+		const deleted = await fetch(`${baseUrl}/api/uploads/${body.upload.id}/permanent`, {
+			method: 'DELETE',
+			headers,
+		});
+		expect(deleted.status).toBe(200);
+
+		const bridgePublish = spyOn(runtime.bridge, 'publish').mockRejectedValue(
+			new Error('notify unavailable'),
+		);
+		const consoleError = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const blocked = await runtime.reconciler.runOnce();
+			expect(blocked.deletionEventsReplayed).toBe(0);
+			const [pending] = await db
+				.select()
+				.from(uploadDeletionTombstones)
+				.where(eq(uploadDeletionTombstones.uploadId, body.upload.id));
+			expect(pending?.replayedAt).toBeNull();
+			expect(pending?.claimedUntil).toBeNull();
+			expect(pending?.claimId).toBeNull();
+		} finally {
+			bridgePublish.mockRestore();
+			consoleError.mockRestore();
+		}
+
+		const recovered = await runtime.reconciler.runOnce();
+		expect(recovered.deletionEventsReplayed).toBe(1);
+	}, 30_000);
+
+	test('records a tombstone when the expiry sweep permanently deletes an upload', async () => {
+		const user = await createUser('tombstone-expired');
+		const uploaded = await upload(user.secret, {
+			buffer: await pngFixture(),
+			name: 'tombstone-expired.png',
+			type: 'image/png',
+		});
+		expect(uploaded.status).toBe(201);
+		const body = (await uploaded.json()) as UploadResponse;
+		await db
+			.update(uploads)
+			.set({ expiresAt: new Date(Date.now() - 1_000) })
+			.where(eq(uploads.id, body.upload.id));
+
+		const result = await sweepExpiredUploads({ hub: runtime.hub });
+		expect(result.deleted).toBe(1);
+		const [tombstone] = await db
+			.select()
+			.from(uploadDeletionTombstones)
+			.where(eq(uploadDeletionTombstones.uploadId, body.upload.id));
+		expect(tombstone?.shortId).toBe(body.upload.shortId);
+		expect(tombstone?.ownerUserId).toBe(user.id);
+		expect(tombstone?.replayedAt).toBeNull();
+	}, 20_000);
+
+	test('leaves tombstones when an administrator deletes an account with uploads', async () => {
+		const admin = await createUser('tombstone-admin', 'admin');
+		const cookie = await login('tombstone-admin', admin.password);
+		const target = await createUser('tombstone-deleted-user');
+		const uploaded = await upload(target.secret, {
+			buffer: await pngFixture(),
+			name: 'tombstone-user-delete.png',
+			type: 'image/png',
+		});
+		expect(uploaded.status).toBe(201);
+		const body = (await uploaded.json()) as UploadResponse;
+
+		const deleted = await fetch(`${baseUrl}/api/admin/users/${target.id}`, {
+			method: 'DELETE',
+			headers: { cookie },
+		});
+		expect(deleted.status).toBe(200);
+
+		const [tombstone] = await db
+			.select()
+			.from(uploadDeletionTombstones)
+			.where(eq(uploadDeletionTombstones.uploadId, body.upload.id));
+		expect(tombstone?.shortId).toBe(body.upload.shortId);
+		expect(tombstone?.ownerUserId).toBeNull();
+		expect(tombstone?.replayedAt).toBeNull();
+	}, 20_000);
+
+	test('expires old tombstones and trims the table to its row cap', async () => {
+		const now = new Date('2026-11-14T12:00:00.000Z');
+		const tombstone = (createdAt: Date, expiresAt: Date, shortId: string) => ({
+			uploadId: crypto.randomUUID(),
+			shortId,
+			ownerUserId: null,
+			createdAt,
+			expiresAt,
+		});
+		const expiredA = tombstone(
+			new Date(now.getTime() - 72 * 3_600_000),
+			new Date(now.getTime() - 60_000),
+			'TombA01',
+		);
+		const expiredB = tombstone(
+			new Date(now.getTime() - 48 * 3_600_000),
+			new Date(now.getTime() - 30_000),
+			'TombB01',
+		);
+		const oldestFresh = tombstone(
+			new Date(now.getTime() - 4 * 3_600_000),
+			new Date(now.getTime() + 86_400_000),
+			'TombC01',
+		);
+		const nextFresh = tombstone(
+			new Date(now.getTime() - 3 * 3_600_000),
+			new Date(now.getTime() + 86_400_000),
+			'TombD01',
+		);
+		const keptA = tombstone(
+			new Date(now.getTime() - 2 * 3_600_000),
+			new Date(now.getTime() + 86_400_000),
+			'TombE01',
+		);
+		const keptB = tombstone(
+			new Date(now.getTime() - 1 * 3_600_000),
+			new Date(now.getTime() + 86_400_000),
+			'TombF01',
+		);
+		// This test asserts exact rows, so it owns the whole table instead of relying
+		// on another test's asynchronous cleanup having settled.
+		await db.delete(uploadDeletionTombstones);
+		await db
+			.insert(uploadDeletionTombstones)
+			.values([expiredA, expiredB, oldestFresh, nextFresh, keptA, keptB]);
+		const result = await sweepUploadDeletionTombstones({ now, batchSize: 10, maxRows: 2 });
+		expect(result).toEqual({ expired: 2, trimmed: 2, pendingTrimmed: 2 });
+		const remaining = await db
+			.select({ uploadId: uploadDeletionTombstones.uploadId })
+			.from(uploadDeletionTombstones)
+			.orderBy(uploadDeletionTombstones.uploadId);
+		expect(remaining.map((row) => row.uploadId).sort()).toEqual(
+			[keptA.uploadId, keptB.uploadId].sort(),
+		);
+
+		const again = await sweepUploadDeletionTombstones({ now, batchSize: 10, maxRows: 2 });
+		expect(again).toEqual({ expired: 0, trimmed: 0, pendingTrimmed: 0 });
+	}, 20_000);
+
+	test('trims acknowledged tombstones before pending markers', async () => {
+		const now = new Date('2026-11-14T12:00:00.000Z');
+		const tombstone = (createdAt: Date, shortId: string, replayedAt: Date | null = null) => ({
+			uploadId: crypto.randomUUID(),
+			shortId,
+			ownerUserId: null,
+			createdAt,
+			expiresAt: new Date(now.getTime() + 86_400_000),
+			replayedAt,
+		});
+		const acknowledgedA = tombstone(
+			new Date(now.getTime() - 4 * 3_600_000),
+			'TombG01',
+			new Date(now.getTime() - 3 * 3_600_000),
+		);
+		const acknowledgedB = tombstone(
+			new Date(now.getTime() - 3 * 3_600_000),
+			'TombH01',
+			new Date(now.getTime() - 2 * 3_600_000),
+		);
+		const pendingA = tombstone(new Date(now.getTime() - 2 * 3_600_000), 'TombI01');
+		const pendingB = tombstone(new Date(now.getTime() - 1 * 3_600_000), 'TombJ01');
+		await db.delete(uploadDeletionTombstones);
+		await db
+			.insert(uploadDeletionTombstones)
+			.values([acknowledgedA, acknowledgedB, pendingA, pendingB]);
+
+		const result = await sweepUploadDeletionTombstones({ now, batchSize: 10, maxRows: 2 });
+		expect(result).toEqual({ expired: 0, trimmed: 2, pendingTrimmed: 0 });
+		const remaining = await db
+			.select({ uploadId: uploadDeletionTombstones.uploadId })
+			.from(uploadDeletionTombstones);
+		expect(remaining.map((row) => row.uploadId).sort()).toEqual(
+			[pendingA.uploadId, pendingB.uploadId].sort(),
+		);
+	}, 20_000);
+
+	test('retries durable filesystem cleanup after a committed delete', async () => {
+		const user = await createUser('durable-file-delete');
+		const uploaded = await upload(user.secret, {
+			buffer: await pngFixture(),
+			name: 'durable-file-delete.png',
+			type: 'image/png',
+		});
+		expect(uploaded.status).toBe(201);
+		const body = (await uploaded.json()) as UploadResponse;
+		expect(await readOriginalFile(body.upload.shortId, body.upload.extension)).not.toBeNull();
+
+		await db.insert(uploadFileDeletions).values({
+			uploadId: body.upload.id,
+			shortId: body.upload.shortId,
+			extension: body.upload.extension,
+			nextAttemptAt: new Date(Date.now() - 1_000),
+		});
+		const result = await sweepUploadFileDeletions({ batchSize: 10 });
+		expect(result).toEqual({ deleted: 1, failed: 0 });
+		expect(await readOriginalFile(body.upload.shortId, body.upload.extension)).toBeNull();
+		const [queued] = await db
+			.select()
+			.from(uploadFileDeletions)
+			.where(eq(uploadFileDeletions.uploadId, body.upload.id));
+		expect(queued).toBeUndefined();
+	}, 20_000);
 });
 
 describe('browser check', () => {
@@ -2519,6 +3542,28 @@ describe('expired upload cleanup', () => {
 
 		const second = await sweepExpiredUploads({ hub: runtime.hub }, { batchSize: 100 });
 		expect(second).toEqual({ deleted: 0, bytesFreed: 0 });
+
+		await db
+			.update(uploads)
+			.set({ status: 'processing', updatedAt: new Date(Date.now() - 3_600_000) })
+			.where(eq(uploads.id, active.upload.id));
+		const stale = await sweepStaleProcessingUploads(
+			{ hub: runtime.hub },
+			{ batchSize: 100, staleAfterMs: 30 * 60_000 },
+		);
+		expect(stale.failed).toBe(1);
+		expect(stale.bytesFreed).toBe(active.upload.sizeBytes);
+		const [failedRow] = await db.select().from(uploads).where(eq(uploads.id, active.upload.id));
+		expect(failedRow?.status).toBe('failed');
+		expect(failedRow?.statusReason).toContain('timed out');
+		expect(Number(failedRow?.sizeBytes)).toBe(0);
+		const [refundedUser] = await db.select().from(users).where(eq(users.id, user.id));
+		expect(Number(refundedUser?.storageUsedBytes)).toBe(0);
+		expect((await fetch(active.upload.rawUrl)).status).toBe(404);
+		const library = await fetch(`${baseUrl}/api/uploads`, {
+			headers: { authorization: `Bearer ${user.secret}` },
+		});
+		expect(((await library.json()) as UploadListResponse).total).toBe(0);
 	}, 30_000);
 });
 
@@ -2588,7 +3633,7 @@ describe('realtime authorization', () => {
 			(candidate) =>
 				candidate.type.startsWith('upload.') &&
 				'upload' in candidate.payload &&
-				candidate.payload.upload.id === body.upload.id,
+				candidate.payload.upload?.id === body.upload.id,
 		);
 		expect(leaked).toHaveLength(0);
 	}, 20_000);
@@ -2973,4 +4018,110 @@ describe('fontsource import', () => {
 		const results = await searchFontsource('int', fetcher);
 		expect(results.map((font) => font.id)).toEqual(['inter', 'inter-tight']);
 	}, 15_000);
+});
+
+describe('folders', () => {
+	test('creates nested folders, moves uploads and serves a protected public folder', async () => {
+		const user = await createUser('folder-user');
+		const cookie = await login('folder-user', user.password);
+		const authHeaders = { cookie, 'content-type': 'application/json' };
+
+		const createRoot = await fetch(`${baseUrl}/api/folders`, {
+			method: 'POST',
+			headers: authHeaders,
+			body: JSON.stringify({ name: 'Photos' }),
+		});
+		expect(createRoot.status).toBe(200);
+		const root = (await createRoot.json()) as FolderDTO;
+		expect(root.name).toBe('Photos');
+		expect(root.share.enabled).toBe(true);
+
+		const createChild = await fetch(`${baseUrl}/api/folders`, {
+			method: 'POST',
+			headers: authHeaders,
+			body: JSON.stringify({ name: 'Trips', parentId: root.id }),
+		});
+		expect(createChild.status).toBe(200);
+		const child = (await createChild.json()) as FolderDTO;
+
+		const pngBytes = await pngFixture();
+		const pngBuffer = pngBytes.buffer.slice(
+			pngBytes.byteOffset,
+			pngBytes.byteOffset + pngBytes.byteLength,
+		) as ArrayBuffer;
+		const form = new FormData();
+		form.append('file', new File([pngBuffer], 'inside.png', { type: 'image/png' }));
+		const uploadResponse = await fetch(`${baseUrl}/api/upload`, {
+			method: 'POST',
+			headers: { cookie, 'x-kuva-folder-id': child.id },
+			body: form,
+		});
+		expect(uploadResponse.status).toBe(201);
+		const uploaded = (await uploadResponse.json()) as UploadResponse;
+		expect(uploaded.upload.folderId).toBe(child.id);
+
+		const contentsResponse = await fetch(
+			`${baseUrl}/api/folders/contents?folderId=${encodeURIComponent(child.id)}`,
+			{ headers: { cookie } },
+		);
+		expect(contentsResponse.status).toBe(200);
+		const contents = (await contentsResponse.json()) as FolderContentsResponse;
+		expect(contents.folder?.id).toBe(child.id);
+		expect(contents.uploads.map((item) => item.id)).toContain(uploaded.upload.id);
+		expect(contents.breadcrumbs.map((crumb) => crumb.name)).toEqual([
+			'All files',
+			'Photos',
+			'Trips',
+		]);
+
+		const publicResponse = await fetch(`${baseUrl}/api/public/folders/${root.share.shortId}`);
+		expect(publicResponse.status).toBe(200);
+		const publicRoot = (await publicResponse.json()) as PublicFolderDTO;
+		expect(publicRoot.folders.map((entry) => entry.name)).toContain('Trips');
+
+		const publicChildResponse = await fetch(
+			`${baseUrl}/api/public/folders/${root.share.shortId}?folder=${encodeURIComponent(child.id)}`,
+		);
+		const publicChild = (await publicChildResponse.json()) as PublicFolderDTO;
+		expect(publicChild.files.map((file) => file.name)).toContain('inside.png');
+		const raw = await fetch(publicChild.files[0]!.rawUrl);
+		expect(raw.status).toBe(200);
+		expect(raw.headers.get('content-type')).toBe('image/png');
+
+		const protect = await fetch(`${baseUrl}/api/folders/${root.id}/share`, {
+			method: 'PATCH',
+			headers: authHeaders,
+			body: JSON.stringify({ password: 'folder-pass-123' }),
+		});
+		expect(protect.status).toBe(200);
+		const lockedResponse = await fetch(`${baseUrl}/api/public/folders/${root.share.shortId}`);
+		const locked = (await lockedResponse.json()) as PublicFolderDTO;
+		expect(locked.locked).toBe(true);
+
+		const unlock = await fetch(`${baseUrl}/api/public/folders/${root.share.shortId}/unlock`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/x-www-form-urlencoded' },
+			body: new URLSearchParams({ password: 'folder-pass-123' }).toString(),
+			redirect: 'manual',
+		});
+		expect(unlock.status).toBe(303);
+		const unlockCookie = unlock.headers.get('set-cookie')?.split(';')[0] ?? '';
+		expect(unlockCookie.length).toBeGreaterThan(10);
+		const unlockedChild = await fetch(
+			`${baseUrl}/api/public/folders/${root.share.shortId}?folder=${encodeURIComponent(child.id)}`,
+			{ headers: { cookie: unlockCookie } },
+		);
+		const unlocked = (await unlockedChild.json()) as PublicFolderDTO;
+		expect(unlocked.locked).toBe(false);
+		expect(unlocked.files.map((file) => file.name)).toContain('inside.png');
+
+		const move = await fetch(`${baseUrl}/api/uploads/bulk-move`, {
+			method: 'POST',
+			headers: authHeaders,
+			body: JSON.stringify({ ids: [uploaded.upload.id], folderId: root.id }),
+		});
+		expect(move.status).toBe(200);
+		const moved = (await move.json()) as { uploads: UploadDTO[] };
+		expect(moved.uploads[0]?.folderId).toBe(root.id);
+	}, 20_000);
 });
